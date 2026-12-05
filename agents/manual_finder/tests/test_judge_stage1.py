@@ -1,4 +1,6 @@
-from manual_finder.judge import normalize_model, pdf_info, stage1
+import pytest
+
+from manual_finder.judge import _model_in_text, normalize_model, pdf_info, stage1
 
 LONG = "Service manual body text for the refrigeration unit. " * 6
 
@@ -16,7 +18,7 @@ def test_stage1_accepts_model_in_text(make_pdf):
 
 
 def test_stage1_accepts_spaced_model(make_pdf):
-    p = make_pdf([LONG, "Model T 49 HC, see below." + LONG, LONG, LONG])
+    p = make_pdf([LONG, "Model T 49 HC service manual. " + LONG, LONG, LONG])
     assert stage1(p, "T-49-HC").ok
 
 
@@ -44,3 +46,21 @@ def test_stage1_unparseable(tmp_path):
     r = stage1(p, "T-49")
     assert not r.ok and r.pages is None
     assert pdf_info(p) == (None, "")
+
+
+@pytest.mark.parametrize(
+    "text,model,expected",
+    [
+        ("Model T-49 Service Manual", "T-49", True),
+        ("T-49 Reach-In Refrigerator", "T-49", True),
+        ("T-49\nInstallation", "T-49", True),
+        ("T49HC manual", "T-49-HC", True),
+        ("t 49 hc", "T-49-HC", True),
+        ("Models T-49, T-72", "T-49", True),
+        ("Model T-49 HC", "T-49", True),
+        ("Model T-490 only", "T-49", False),
+        ("XT-49", "T-49", False),
+    ],
+)
+def test_model_boundaries(text, model, expected):
+    assert _model_in_text(model, text) is expected

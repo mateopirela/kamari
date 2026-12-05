@@ -48,18 +48,14 @@ class Stage1Result:
 
 
 def _model_in_text(model: str, text: str) -> bool:
-    needle = normalize_model(model)
-    if not needle:
+    # Split at letter/digit boundaries too, so "T49HC" == "T-49-HC" == "t 49 hc";
+    # chunks may be separated by whitespace/hyphens in the text. The match must
+    # not be glued to other alphanumerics on either side.
+    chunks = re.findall(r"[a-z]+|[0-9]+", model.lower())
+    if not chunks:
         return False
-    # Drop whitespace and hyphens only, so punctuation still delimits tokens.
-    hay = re.sub(r"[\s\-]", "", text.lower())
-    start = 0
-    while (i := hay.find(needle, start)) != -1:
-        end = i + len(needle)
-        if end >= len(hay) or not hay[end].isalnum():
-            return True
-        start = i + 1
-    return False
+    body = r"[\s\-]*".join(re.escape(c) for c in chunks)
+    return re.search(rf"(?<![a-z0-9]){body}(?![a-z0-9])", text.lower()) is not None
 
 
 def stage1(path: Path, model: str) -> Stage1Result:
