@@ -32,7 +32,10 @@ Global flags precede `ask`, `index`, or `eval`:
 - `--call-timeout`: per-model-call timeout capped by remaining time, default 20 seconds.
 - `--model`, `--env-file`: model and credential configuration.
 
-`ask` accepts `--issue`, `--request-id`, `--repair-id`, `--memory`, and `--no-memory`.
+`ask` accepts `--issue`, `--request-id`, `--repair-id`, `--observation` (repeatable),
+`--json-stdin`, `--memory`, and `--no-memory`. With `--json-stdin`, supply a full
+`Request` JSON object on stdin (used by the Next.js `/api/agent` bridge); positional
+model/question arguments are then optional.
 Use the same request ID and payload for a retry, a new request ID for a new turn.
 Do not share the default `local-repair` ID between unrelated repairs.
 
@@ -126,9 +129,26 @@ explicit unsaved warning. The SQLite file is created with owner-only permissions
 Local storage has no authentication server, encryption-at-rest, automatic
 retention policy, cross-repair learning, or production outbox. A production host
 must authorize repair/corpus access, provide an authenticated memory scope and
-document-link resolver, define retention/deletion, and reconcile the existing web
-app's chat persistence. `scope="local"` is a CLI convention, not an authorization
-mechanism. No Next.js routes or existing chat behavior are changed here.
+document-link resolver, and define retention/deletion. `scope="local"` is a CLI
+convention, not an authorization mechanism.
+
+### Web app integration (Kamari chat)
+
+`POST /api/agent` prefers this agent when `repair.device` resolves to exactly one
+catalogued model (see `src/lib/technician-agent.ts`). The route builds a `Request`
+from the repair, prior **user** chat turns / work notes as observations, and runs:
+
+```bash
+uv run --project agents/technician python -m technician \
+  --manuals manuals --catalog agents/technician/src/technician/catalog.json \
+  ask --json-stdin --no-memory
+```
+
+The structured `Response` is formatted to spoken plain text for the existing chat
+UI; page citations stay in the reply. SQLite memory is **not** used on the web path
+(the app owns `chat_messages` + `agent_turns`). Bedrock remains the fallback for
+unmatched equipment, photo-only turns, missing `OPENAI_API_KEY`, or hard agent
+failures. Set `TECHNICIAN_ENABLED=0` to force Bedrock only.
 
 ## Frozen golden evaluation
 

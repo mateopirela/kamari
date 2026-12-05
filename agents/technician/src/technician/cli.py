@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--call-timeout", type=float, default=20)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("index")
-ask = commands.add_parser("ask")
+    ask = commands.add_parser("ask")
     ask.add_argument(
         "model_number", nargs="?",
         help="Equipment model; omit when --json-stdin supplies the full request",
@@ -76,7 +76,7 @@ ask = commands.add_parser("ask")
             knowledge, model, memory=memory, deadline_seconds=args.deadline,
             call_timeout=args.call_timeout,
         )
-if args.command == "eval":
+        if args.command == "eval":
             summary = evaluate(agent, args.manifest, args.data, args.output)
             print(json.dumps({k: v for k, v in summary.items() if k != "results"}, indent=2))
             return 0 if summary["passed"] else 1
