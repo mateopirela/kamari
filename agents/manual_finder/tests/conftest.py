@@ -36,3 +36,14 @@ def make_image_only_pdf(tmp_path):
         return out
 
     return _make
+
+
+@pytest.fixture(autouse=True)
+def _restore_environ():
+    """python-dotenv in config tests writes os.environ directly; undo it per test."""
+    import os
+
+    snapshot = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(snapshot)
