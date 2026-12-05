@@ -1,0 +1,46 @@
+from manual_finder.judge import normalize_model, pdf_info, stage1
+
+LONG = "Service manual body text for the refrigeration unit. " * 6
+
+
+def test_normalize_variants():
+    assert normalize_model("T-49-HC") == "t49hc"
+    assert normalize_model("T49HC") == "t49hc"
+    assert normalize_model("t 49 hc") == "t49hc"
+
+
+def test_stage1_accepts_model_in_text(make_pdf):
+    p = make_pdf([LONG, "Models T-49, T-72 are covered. " + LONG, LONG, LONG, LONG])
+    r = stage1(p, "T49")
+    assert r.ok and r.has_text and r.model_found and r.pages == 5
+
+
+def test_stage1_accepts_spaced_model(make_pdf):
+    p = make_pdf([LONG, "Model T 49 HC, see below." + LONG, LONG, LONG])
+    assert stage1(p, "T-49-HC").ok
+
+
+def test_stage1_rejects_prefix_only(make_pdf):
+    p = make_pdf([LONG, "Model T-490 only. " + LONG, LONG, LONG, LONG])
+    r = stage1(p, "T-49")
+    assert not r.ok and not r.model_found
+    assert "T-49" in r.reason
+
+
+def test_stage1_rejects_short_pdf(make_pdf):
+    p = make_pdf([LONG + " T-49", LONG])
+    r = stage1(p, "T-49")
+    assert not r.ok and r.reason == "too few pages"
+
+
+def test_stage1_scanned_goes_to_stage2(make_image_only_pdf):
+    r = stage1(make_image_only_pdf(6), "T-49")
+    assert r.ok and not r.has_text and r.pages == 6
+
+
+def test_stage1_unparseable(tmp_path):
+    p = tmp_path / "bad.pdf"
+    p.write_bytes(b"%PDF-1.7\n" + bytes(range(256)) * 20)
+    r = stage1(p, "T-49")
+    assert not r.ok and r.pages is None
+    assert pdf_info(p) == (None, "")
