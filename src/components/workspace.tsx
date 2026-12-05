@@ -16,6 +16,8 @@ import {
   Search,
   SendHorizontal,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Video,
   Volume2,
   VolumeX,
@@ -78,7 +80,7 @@ function AgentChat({
   actor: string;
   onOpenSource: (doc: KnowledgeDoc) => void;
 }) {
-  const { chats, docs, addMessage, update } = useStore();
+  const { chats, docs, addMessage, rateTurn, update } = useStore();
   const messages = chats[repair.id] ?? [];
   const [draft, setDraft] = useState("");
   const [attached, setAttached] = useState<string[]>([]);
@@ -137,6 +139,7 @@ function AgentChat({
         role: "agent",
         text: reply.text,
         sources: reply.sources,
+        ...(reply.turnId ? { turnId: reply.turnId } : {}),
       });
       // In voice mode every reply is spoken; in text mode only replies to spoken questions.
       if (mode === "voice" || (spoken && readAloud)) speak(reply.text);
@@ -373,6 +376,28 @@ function AgentChat({
                       >
                         <Icon size={12} className="shrink-0 text-zinc-400" />
                         <span className="truncate">{d.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {m.turnId && (
+                <div className="flex gap-1">
+                  {([1, -1] as const).map((value) => {
+                    const Icon = value === 1 ? ThumbsUp : ThumbsDown;
+                    const on = m.rating === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-label={value === 1 ? "Helpful" : "Not helpful"}
+                        aria-pressed={on}
+                        onClick={() => rateTurn(m.turnId!, on ? null : value)}
+                        className={`rounded-md p-1.5 hover:bg-zinc-100 ${
+                          on ? "text-zinc-900" : "text-zinc-400"
+                        }`}
+                      >
+                        <Icon size={14} fill={on ? "currentColor" : "none"} />
                       </button>
                     );
                   })}

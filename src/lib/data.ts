@@ -238,6 +238,10 @@ export interface ChatMessage {
   images?: string[];
   /** IDs of knowledge-base documents the agent drew on. */
   sources?: string[];
+  /** The logged model call that produced this reply, when there was one. */
+  turnId?: string;
+  /** The asker's verdict on that reply: 1 helpful, -1 not helpful. */
+  rating?: 1 | -1;
 }
 
 export type DocKind = "manual" | "schematic" | "repair_note";

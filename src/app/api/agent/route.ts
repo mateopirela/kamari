@@ -112,6 +112,42 @@ export async function POST(request: Request) {
     question,
     images,
   });
+
+  // Every call is kept, failed ones too, for evaluating and training the agent.
+  // The transcript the app shows is chat_messages; a failed write here must
+  // not cost the technician their answer.
+  const { log } = result;
+  const logged = await db
+    .from("agent_turns")
+    .insert({
+      repair_id: repair.id,
+      question,
+      image_count: images.length,
+      model: log.model,
+      system_sha: log.systemSha,
+      repair: row,
+      messages: log.messages,
+      sources: found.map((d) => ({
+        id: d.id,
+        title: d.title,
+        pages: (excerpts[d.id] ?? []).map((p) => p.page),
+      })),
+      reply: result.ok ? result.text : null,
+      stop_reason: log.stopReason,
+      error_code: result.ok ? null : result.code,
+      input_tokens: log.inputTokens,
+      output_tokens: log.outputTokens,
+      cache_read_tokens: log.cacheReadTokens,
+      latency_ms: log.latencyMs,
+    })
+    .select("id")
+    .single();
+  if (logged.error) console.error("Agent turn was not logged", logged.error);
+
   if (!result.ok) return fail(result.status, result.code, result.message);
-  return Response.json({ text: result.text, sources: found.map((d) => d.id) });
+  return Response.json({
+    text: result.text,
+    sources: found.map((d) => d.id),
+    turnId: (logged.data as Row | null)?.id ?? null,
+  });
 }

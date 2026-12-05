@@ -91,6 +91,8 @@ interface Store extends Data {
   openDoc: (id: string) => void;
   removeDoc: (id: string) => void;
   addMessage: (repairId: string, message: Omit<ChatMessage, "id">, by?: string) => void;
+  /** Marks an agent reply helpful (1) or not (-1); null clears the mark. */
+  rateTurn: (turnId: string, rating: 1 | -1 | null) => void;
   setCompany: (patch: Partial<Company>) => void;
   /** Fills an empty workspace with sample technicians, repairs and documents. */
   loadSample: () => Promise<void>;
@@ -285,6 +287,9 @@ async function fetchAll(known: PhotoRow[]): Promise<Raw> {
     b.from("company").select("name, owner_name").single(),
     b.from("repair_photos").select("id, repair_id, s3_key").order("created_at"),
   ]);
+  // Ratings are an extra: the chat still loads if they can't be read.
+  const rated = await b.from("agent_turns").select("id, rating").not("rating", "is", null);
+  const ratings = new Map(((rated.data as Row[] | null) ?? []).map((t) => [t.id, t.rating]));
 
   const ids = ok(photoIds, "load photos") as Row[];
   const now = Date.now();
@@ -325,6 +330,8 @@ async function fetchAll(known: PhotoRow[]): Promise<Raw> {
       text: m.text,
       ...(m.images?.length ? { images: m.images } : {}),
       ...(m.sources?.length ? { sources: m.sources } : {}),
+      ...(m.turn_id ? { turnId: m.turn_id } : {}),
+      ...(ratings.has(m.turn_id) ? { rating: ratings.get(m.turn_id) } : {}),
     });
 
   const co = ok(company, "load the company profile") as Row;
@@ -665,6 +672,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 text: message.text,
                 images: message.images ?? [],
                 sources: message.sources ?? [],
+                ...(message.turnId ? { turn_id: message.turnId } : {}),
               }),
             "save the message",
           );
@@ -679,6 +687,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               ),
             ]);
         }),
+
+      rateTurn: (turnId: string, rating: 1 | -1 | null) => {
+        // Shown at once; the save that follows confirms or reverts it.
+        setRaw((r) => ({
+          ...r,
+          chats: Object.fromEntries(
+            Object.entries(r.chats).map(([id, list]) => [
+              id,
+              list.map((m) => (m.turnId === turnId ? { ...m, rating: rating ?? undefined } : m)),
+            ]),
+          ),
+        }));
+        return save(async () => {
+          const rows = ok(
+            await backend().from("agent_turns").update({ rating }).eq("id", turnId).select("id"),
+            "save your rating",
+          ) as Row[];
+          // Row level security lets only the person who asked rate a reply.
+          if (rows.length === 0) throw new SaveError("You can only rate replies to your own questions.");
+        });
+      },
 
       setCompany: (patch: Partial<Company>) =>
         save(async () => {

@@ -7,6 +7,7 @@
  *                   (set by a pinned Amplify Bedrock integration) wins.
  *   BEDROCK_REGION  set by the Amplify Bedrock integration; else AWS_REGION.
  */
+import { createHash } from "node:crypto";
 import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
 import Anthropic from "@anthropic-ai/sdk";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
@@ -104,9 +105,26 @@ function imageBlock(dataUrl: string): Anthropic.ImageBlockParam | null {
   };
 }
 
-export type AgentResult =
+/** What one model call was sent and what it cost, kept in agent_turns. */
+export interface TurnLog {
+  model: string;
+  /** sha256 of the system prompt, so turns can be grouped by prompt version. */
+  systemSha: string;
+  /** The messages as sent, with photo bytes replaced by a marker. */
+  messages: unknown[];
+  stopReason: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  latencyMs: number;
+}
+
+export type AgentResult = (
   | { ok: true; text: string }
-  | { ok: false; status: number; code: string; message: string };
+  | { ok: false; status: number; code: string; message: string }
+) & { log: TurnLog };
+
+const SYSTEM_SHA = createHash("sha256").update(SYSTEM).digest("hex");
 
 export async function answer(ctx: AgentContext): Promise<AgentResult> {
   const messages: Anthropic.MessageParam[] = [
@@ -125,6 +143,25 @@ export async function answer(ctx: AgentContext): Promise<AgentResult> {
       ],
     },
   ];
+
+  const started = Date.now();
+  const log = (response?: Anthropic.Message): TurnLog => ({
+    model: MODEL,
+    systemSha: SYSTEM_SHA,
+    messages: messages.map((m) =>
+      typeof m.content === "string"
+        ? m
+        : {
+            role: m.role,
+            content: m.content.map((b) => (b.type === "image" ? { type: "image", omitted: true } : b)),
+          },
+    ),
+    stopReason: response?.stop_reason ?? null,
+    inputTokens: response?.usage.input_tokens ?? null,
+    outputTokens: response?.usage.output_tokens ?? null,
+    cacheReadTokens: response?.usage.cache_read_input_tokens ?? null,
+    latencyMs: Date.now() - started,
+  });
 
   try {
     // Streamed so a long answer can't hit an HTTP timeout; we only need the whole reply.
@@ -145,14 +182,15 @@ export async function answer(ctx: AgentContext): Promise<AgentResult> {
         status: 422,
         code: "refused",
         message: "The agent declined to answer that.",
+        log: log(response),
       };
     const text = response.content
       .flatMap((b) => (b.type === "text" ? [b.text] : []))
       .join("")
       .trim();
     if (!text)
-      return { ok: false, status: 502, code: "empty", message: "The agent returned no answer." };
-    return { ok: true, text };
+      return { ok: false, status: 502, code: "empty", message: "The agent returned no answer.", log: log(response) };
+    return { ok: true, text, log: log(response) };
   } catch (e) {
     // Most specific first: the account not being allowed the model is the one
     // failure a person can fix, so it gets its own code.
@@ -163,15 +201,16 @@ export async function answer(ctx: AgentContext): Promise<AgentResult> {
         status: 503,
         code: "model_unavailable",
         message: "The AI model isn't enabled for this AWS account yet.",
+        log: log(),
       };
     }
     if (e instanceof Anthropic.RateLimitError)
-      return { ok: false, status: 429, code: "busy", message: "The agent is busy. Try again in a moment." };
+      return { ok: false, status: 429, code: "busy", message: "The agent is busy. Try again in a moment.", log: log() };
     if (e instanceof Anthropic.APIError) {
       console.error("Bedrock error", e.status, e.message);
-      return { ok: false, status: 502, code: "agent_error", message: "The agent couldn't answer." };
+      return { ok: false, status: 502, code: "agent_error", message: "The agent couldn't answer.", log: log() };
     }
     console.error("Agent failed", e);
-    return { ok: false, status: 502, code: "unreachable", message: "The agent couldn't be reached." };
+    return { ok: false, status: 502, code: "unreachable", message: "The agent couldn't be reached.", log: log() };
   }
 }
