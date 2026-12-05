@@ -1,25 +1,30 @@
 {
   "FM-2424E_spm.pdf": {
+    "machine": "Frymaster 1824E / 2424E electric fryer",
     "title": "Frymaster Flatbottom Series Electric Fryers (1824E, 2424E) service and parts manual",
     "category": "Fryer",
     "source": "Frymaster"
   },
   "HOS-CF1B-FGY-CF1B-FS-CF1B-FSL-CF1B-HS_sm.pdf": {
+    "machine": "Hoshizaki B-Series reach-in",
     "title": "Hoshizaki Reach-In B-Series Commercial Series service manual",
     "category": "Refrigeration",
     "source": "Hoshizaki"
   },
   "ICE-ICE0250-ICE2100_sm.pdf": {
+    "machine": "Ice-O-Matic ICE Series cuber",
     "title": "Ice-O-Matic ICE Series Cubers (ICE0250 to ICE2100) service and installation manual",
     "category": "Ice machine",
     "source": "Ice-O-Matic"
   },
   "MCHF-EC402s_spm.pdf": {
+    "machine": "Merrychef EC402s oven",
     "title": "Merrychef EC402s oven service and parts manual",
     "category": "Oven",
     "source": "Merrychef"
   },
   "TBC-G5_spm.pdf": {
+    "machine": "TurboChef G5 oven",
     "title": "TurboChef G5 rapid cook oven service manual",
     "category": "Oven",
     "source": "TurboChef"
