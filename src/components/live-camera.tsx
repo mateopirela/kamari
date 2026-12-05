@@ -2,6 +2,7 @@
 
 import {
   Camera,
+  CircleCheck,
   ExternalLink,
   ImagePlus,
   Square,
@@ -40,6 +41,8 @@ interface Clarify {
   draftId: string;
   question: string;
   options: { label: string; definition?: string }[];
+  /** How many times Percia has asked for this goal (1 = the first question). */
+  round?: number;
 }
 
 interface Detection {
@@ -82,7 +85,7 @@ async function authHeader(): Promise<Record<string, string>> {
 async function api<T>(
   path: string,
   init?: { method?: string; body?: unknown },
-): Promise<{ ok: boolean; status: number; data: T; message: string }> {
+): Promise<{ ok: boolean; status: number; data: T; message: string; code: string }> {
   try {
     const res = await fetch(`/api/percia${path}`, {
       method: init?.method ?? "GET",
@@ -98,11 +101,35 @@ async function api<T>(
       status: res.status,
       data: data as T,
       message: data?.error?.message ?? "",
+      code: data?.error?.code ?? "",
     };
   } catch {
-    return { ok: false, status: 0, data: {} as T, message: "Network error." };
+    return { ok: false, status: 0, data: {} as T, message: "Network error.", code: "" };
   }
 }
+
+/**
+ * Percia read the goal (or the answers to its questions) and found nothing it
+ * can watch for. Asking again would only repeat the question.
+ */
+const NOT_WATCHABLE = [
+  "draft_not_ready",
+  "draft_refused",
+  "draft_closed",
+  "draft_too_long",
+  "draft_unreadable",
+  "goal_not_allowed",
+  "unsupported_not_acknowledged",
+];
+const NOT_WATCHABLE_TEXT =
+  "Percia can't look for that. It can't describe or explain a video: it reports when it sees one thing you name, such as “a person removes the thermostat cover”. Pick a suggestion or word it that way.";
+
+/** One-tap goals: each is a single thing a camera can see on a repair. */
+const GOAL_IDEAS = [
+  "A person is using a tool on the equipment",
+  "Wires or a connector are disconnected or hanging loose",
+  "Burn marks, scorching or melted plastic are visible",
+];
 
 const PAUSED: Record<string, string> = {
   no_video: "Paused: the camera sent no video for an hour.",
@@ -469,15 +496,27 @@ export function LiveCamera({
   useEffect(() => {
     if (!awaitingUpload) return;
     let cancelled = false;
+    let misses = 0;
     const check = async () => {
       const r = await api<{
         file: { id: string; name: string; status: string; error: string | null } | null;
       }>(`/uploads?after=${encodeURIComponent(awaitingUpload)}`);
       const current = latest.current;
-      if (cancelled || !r.ok || !r.data.file || !current?.upload) return;
+      if (cancelled) return;
+      if (!r.ok) {
+        // One miss is noise; several in a row means the tab is stuck.
+        if (++misses >= 3)
+          setError(
+            `Can't check on the upload${r.message ? `: ${r.message}` : "."} If you already uploaded the video, reload the page.`,
+          );
+        return;
+      }
+      misses = 0;
+      if (!r.data.file || !current?.upload) return;
       const file = r.data.file;
       if (file.status === "ready") {
         setUploading(false);
+        setError("");
         save({ ...current, upload: { ...current.upload, id: file.id, name: file.name } });
       } else if (file.status === "failed") {
         setUploading(false);
@@ -590,17 +629,27 @@ export function LiveCamera({
         ...body,
       },
     });
-    if (!r.ok) return setError(r.message || "Percia couldn't start watching.");
-    if (r.data.clarify) return setClarify(r.data.clarify);
+    if (!r.ok) {
+      // Back to the goal form: staying on the question would look like nothing happened.
+      setClarify(null);
+      setAnswer("");
+      return setError(
+        NOT_WATCHABLE.includes(r.code)
+          ? NOT_WATCHABLE_TEXT
+          : r.message || "Percia couldn't start watching.",
+      );
+    }
+    if (r.data.clarify) return setClarify({ ...r.data.clarify, round: 1 });
     setClarify(null);
     setAnswer("");
-    save({ ...session, watchId: r.data.id, goal: goal.trim(), seen: [] });
+    save({ ...session, watchId: r.data.id, goal: (body.goal ?? goal).trim(), seen: [] });
   };
 
-  const startWatch = async () => {
+  const startWatch = async (text = goal) => {
+    setGoal(text);
     setBusy(true);
     setError("");
-    await createWatch({ goal });
+    await createWatch({ goal: text });
     setBusy(false);
   };
 
@@ -613,8 +662,15 @@ export function LiveCamera({
       { method: "POST", body: { text } },
     );
     setAnswer("");
-    if (!r.ok) setError(r.message || "Percia couldn't read that answer.");
-    else if (r.data.clarify) setClarify(r.data.clarify);
+    if (!r.ok) {
+      if (NOT_WATCHABLE.includes(r.code)) setClarify(null);
+      setError(
+        NOT_WATCHABLE.includes(r.code)
+          ? NOT_WATCHABLE_TEXT
+          : r.message || "Percia couldn't read that answer.",
+      );
+    } else if (r.data.clarify)
+      setClarify({ ...r.data.clarify, round: (clarify.round ?? 1) + 1 });
     else await createWatch({ draftId: r.data.draftId ?? clarify.draftId });
     setBusy(false);
   };
@@ -735,10 +791,18 @@ export function LiveCamera({
       {upload ? (
         <div className="flex flex-col items-center gap-2 rounded-lg border border-zinc-200 bg-white p-4 text-center">
           {upload.id ? (
-            <p className="text-sm">
-              <span className="text-zinc-500">Video: </span>
-              <span className="font-medium">{upload.name}</span>
-            </p>
+            <>
+              <p className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-700">
+                <CircleCheck size={16} />
+                Video uploaded
+              </p>
+              <p className="max-w-full truncate text-xs text-zinc-500">{upload.name}</p>
+              {!session.watchId && (
+                <p className="text-xs text-zinc-600">
+                  Nothing is checked yet: tell Percia what to look for below.
+                </p>
+              )}
+            </>
           ) : (
             <>
               {/* Percia's own uploader, shown here: the file goes from this
@@ -826,6 +890,8 @@ export function LiveCamera({
         </>
       )}
 
+      {alert}
+
       {paired && !session.watchId && !clarify && (
         <form
           onSubmit={(e) => {
@@ -835,8 +901,23 @@ export function LiveCamera({
           className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3"
         >
           <label htmlFor="percia-goal" className="text-sm font-medium">
-            What should Percia look for?
+            {upload
+              ? "What should Percia look for in this video?"
+              : "What should Percia look for?"}
           </label>
+          <div className="flex flex-wrap gap-2">
+            {GOAL_IDEAS.map((idea) => (
+              <button
+                key={idea}
+                type="button"
+                disabled={busy}
+                onClick={() => startWatch(idea)}
+                className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-left text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+              >
+                {idea}
+              </button>
+            ))}
+          </div>
           <input
             id="percia-goal"
             value={goal}
@@ -846,15 +927,16 @@ export function LiveCamera({
             className={field}
           />
           <p className="text-xs text-zinc-500">
-            One thing the camera can see, in plain words. The first result
-            usually takes under a minute.
+            {upload
+              ? "Pick one above or type your own: one thing that can be seen, in plain words. Percia plays the video once and reports each time it sees it. It can't summarise or explain the video."
+              : "Pick one above or type your own: one thing the camera can see, in plain words. The first result usually takes under a minute."}
           </p>
           <button
             type="submit"
             disabled={busy || goal.trim().length < 5}
             className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
           >
-            {busy ? "Starting…" : "Start watching"}
+            {busy ? "Starting…" : upload ? "Check the video" : "Start watching"}
           </button>
         </form>
       )}
@@ -867,6 +949,11 @@ export function LiveCamera({
           }}
           className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3"
         >
+          <p className="text-xs text-zinc-500">
+            {(clarify.round ?? 1) > 1
+              ? "Percia still needs something more specific: name one thing that can be seen."
+              : "Percia needs a bit more detail before it starts."}
+          </p>
           <p className="text-sm font-medium">{clarify.question}</p>
           <div className="flex flex-wrap gap-2">
             {clarify.options.map((o, i) => (
@@ -896,6 +983,33 @@ export function LiveCamera({
               className="shrink-0 rounded-md bg-zinc-900 px-3 text-sm text-white hover:bg-zinc-700 disabled:opacity-40"
             >
               Answer
+            </button>
+          </div>
+          <div className="space-y-1.5 border-t border-zinc-100 pt-2">
+            <p className="text-xs text-zinc-500">Or look for one of these instead:</p>
+            <div className="flex flex-wrap gap-2">
+              {GOAL_IDEAS.map((idea) => (
+                <button
+                  key={idea}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => startWatch(idea)}
+                  className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-left text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+                >
+                  {idea}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setClarify(null);
+                setAnswer("");
+              }}
+              className="text-xs text-zinc-500 underline disabled:opacity-40"
+            >
+              Start over with a different description
             </button>
           </div>
         </form>
@@ -961,8 +1075,6 @@ export function LiveCamera({
           )}
         </div>
       )}
-
-      {alert}
 
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-zinc-400">
