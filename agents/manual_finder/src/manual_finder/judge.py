@@ -67,6 +67,7 @@ class Stage1Result:
     has_text: bool
     model_found: bool
     reason: str
+    family_found: bool = False
 
 
 def _model_in_text(model: str, text: str) -> bool:
@@ -80,6 +81,20 @@ def _model_in_text(model: str, text: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){body}(?![a-z0-9])", text.lower()) is not None
 
 
+def _family_in_text(model: str, text: str) -> bool:
+    """True if the text names the model's whole family ("T-Series") or says "all models".
+
+    The family name is the model's leading alphabetic prefix; models without one
+    have no family route.
+    """
+    m = re.match(r"[a-z]+", model.strip().lower())
+    if not m:
+        return False
+    low = text.lower()
+    series = rf"(?<![a-z0-9]){re.escape(m.group(0))}[\s\-]?series(?![a-z0-9])"
+    return re.search(series, low) is not None or re.search(r"(?<![a-z])all\s+models(?![a-z])", low) is not None
+
+
 def stage1(path: Path, model: str) -> Stage1Result:
     pages, text = pdf_info(path, TEXT_PAGES)
     if pages is None:
@@ -90,6 +105,8 @@ def stage1(path: Path, model: str) -> Stage1Result:
         return Stage1Result(True, pages, False, False, "no text layer; needs image check")
     if _model_in_text(model, text):
         return Stage1Result(True, pages, True, True, "model found in text")
+    if _family_in_text(model, text):
+        return Stage1Result(True, pages, True, False, "model family found in text", family_found=True)
     return Stage1Result(
         False, pages, True, False, f"model {model!r} not found in first {TEXT_PAGES} pages"
     )
@@ -103,7 +120,7 @@ SCAN_IMAGE_PAGES = 3
 MIN_CONFIDENCE = 0.7
 SERVICE_SEARCHES_BEFORE_OWNER = 3
 KINDS = ("service", "owner", "installation", "parts", "other")
-MODEL_MATCHES = ("exact", "covers_model", "family_only", "none")
+MODEL_MATCHES = ("exact", "covers_model", "family", "family_only", "none")
 UNPARSEABLE = "judge output unparseable"
 GENERATE_ATTEMPTS = 3
 
@@ -113,7 +130,7 @@ class JudgeVerdict:
     is_manual: bool
     kind: Literal["service", "owner", "installation", "parts", "other"]
     brand_match: bool
-    model_match: Literal["exact", "covers_model", "family_only", "none"]
+    model_match: Literal["exact", "covers_model", "family", "family_only", "none"]
     confidence: float
     reason: str
 
@@ -208,6 +225,11 @@ def _rejection_message(v: JudgeVerdict) -> str | None:
             f"wrong model ({v.reason}). "
             "Hint: try a model-number spelling variant (hyphens, spaces, suffixes)."
         )
+    if v.model_match == "family" and v.kind != "service":
+        return (
+            f"family-level manual that is not a service manual ({v.reason}). "
+            'Hint: Add "service" to your search terms.'
+        )
     if v.kind not in ("service", "owner"):
         return f"wrong kind of document: {v.kind} ({v.reason}). Hint: add \"service\" to your search."
     if v.confidence < MIN_CONFIDENCE:
@@ -219,7 +241,15 @@ def _better_fallback(v: JudgeVerdict, current: Any) -> bool:
     if current is None:
         return True
     old = current[1]
-    rank = lambda x: (x.model_match == "exact", x.confidence)  # noqa: E731
+    def rank(x: JudgeVerdict) -> tuple[int, float]:
+        if x.model_match == "family" and x.kind == "service":
+            tier = 3
+        elif x.model_match == "exact":
+            tier = 2
+        else:
+            tier = 1
+        return (tier, x.confidence)
+
     return rank(v) > rank(old)
 
 
@@ -295,13 +325,18 @@ class Judge:
         msg = _rejection_message(v)
         if msg:
             raise self._reject(msg)
-        if v.kind == "owner":
+        if v.kind == "owner" or v.model_match == "family":
             from manual_finder.tools import is_service_query  # tools imports judge
 
             n = sum(1 for q in self.state.searches if is_service_query(q))
             if n < SERVICE_SEARCHES_BEFORE_OWNER:
                 if _better_fallback(v, self.state.fallback):
                     self.state.fallback = (candidate, v)
+                if v.model_match == "family":
+                    raise self._reject(
+                        "family-wide service manual kept as fallback; "
+                        "keep looking for a service manual naming this exact model"
+                    )
                 raise self._reject(
                     "owner's manual kept as fallback; keep looking for the service manual"
                 )

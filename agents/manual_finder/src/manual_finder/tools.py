@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urljoin
 
 import requests
 from markdownify import markdownify
@@ -28,6 +29,8 @@ MAX_PDF_BYTES = 80 * 1024 * 1024
 FETCH_CHARS = 8000
 PREVIEW_CHARS = 500
 MAX_PAGE_BYTES = 2_000_000
+MAX_REDIRECTS = 5
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 HEADERS = {"User-Agent": USER_AGENT}
 PDF_MAGIC = b"%PDF-"
 
@@ -177,6 +180,22 @@ class WebSearchTool(Tool):
                 self._state.searches.remove(query)
 
 
+def _safe_get(url: str, **kwargs) -> requests.Response | str:
+    """GET that re-validates every redirect hop; returns an "ERROR: ..." string on refusal."""
+    cur = url
+    for _ in range(MAX_REDIRECTS + 1):
+        if not is_allowed_url(cur):
+            return _err("blocked address")
+        resp = request_with_retries("GET", cur, allow_redirects=False, **kwargs)
+        location = resp.headers.get("Location")
+        if resp.status_code in REDIRECT_STATUSES and location:
+            resp.close()
+            cur = urljoin(cur, location)
+            continue
+        return resp
+    return _err("too many redirects")
+
+
 class FetchPageTool(Tool):
     name = "fetch_page"
     description = (
@@ -196,7 +215,9 @@ class FetchPageTool(Tool):
         if not is_allowed_url(url):
             return _err("blocked address")
         try:
-            resp = request_with_retries("GET", url, stream=True, headers=HEADERS)
+            resp = _safe_get(url, stream=True, headers=HEADERS)
+            if isinstance(resp, str):
+                return resp
             try:
                 if not resp.ok:
                     return _err(f"fetch failed: HTTP {resp.status_code}")
@@ -253,7 +274,9 @@ class DownloadPdfTool(Tool):
 
     def _download(self, url: str, folder: Path, path: Path) -> str:
         st = self._state
-        resp = request_with_retries("GET", url, stream=True, timeout=(15, 30), headers=HEADERS)
+        resp = _safe_get(url, stream=True, timeout=(15, 30), headers=HEADERS)
+        if isinstance(resp, str):
+            return resp
         try:
             if not resp.ok:
                 return _err(f"download failed: HTTP {resp.status_code}")

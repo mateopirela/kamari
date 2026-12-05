@@ -115,3 +115,16 @@ def test_search_span_has_no_exception_message(env, spans, monkeypatch):
     run(env, ScriptedModel([]), JudgeModel(verdict()))
     ss = [s for s in spans.get_finished_spans() if s.name == "search.serpapi"]
     assert ss and all(s.attributes["error"] == "SearchError" and not s.events for s in ss)
+
+
+def test_long_attribute_does_not_log_truncation_warning(mem, caplog):
+    import logging
+
+    from opentelemetry.sdk.trace import SpanLimits, TracerProvider
+
+    assert logging.getLogger("opentelemetry.attributes").level == logging.ERROR
+    prov = TracerProvider(span_limits=SpanLimits(max_span_attribute_length=4000))
+    with caplog.at_level(logging.DEBUG):
+        with prov.get_tracer("t").start_as_current_span("s") as sp:
+            sp.set_attribute("x", "a" * 10000)
+    assert "exceeds max length" not in caplog.text

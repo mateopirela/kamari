@@ -31,6 +31,7 @@ def request_with_retries(
     stream: bool = False,
     timeout: float | tuple[float, float] = 15,
     attempts: int = TRANSIENT_ATTEMPTS,
+    allow_redirects: bool = True,
 ) -> requests.Response:
     """Request with bounded retries for request errors/timeouts, 429, and 503."""
     last_error: Exception | None = None
@@ -43,6 +44,7 @@ def request_with_retries(
                 params=params,
                 stream=stream,
                 timeout=timeout,
+                allow_redirects=allow_redirects,
             )
         except requests.RequestException as exc:
             last_error = exc

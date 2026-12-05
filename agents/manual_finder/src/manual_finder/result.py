@@ -22,6 +22,12 @@ class ManualResult:
     manufacturer_support_url: str | None = None
     stats: dict = field(default_factory=dict)
     trace_id: str | None = None
+    rejections: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
+
+
+def summarize_rejections(rejections: list[str], limit: int = 10, width: int = 300) -> list[str]:
+    """Last `limit` judge rejection reasons, each clipped to `width` chars."""
+    return [r[:width] for r in rejections[-limit:]]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -29,9 +30,16 @@ def _load_uncached() -> ModuleType | None:
         if spec is None or spec.loader is None:
             return None
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        # dataclasses look the module up in sys.modules while the script executes.
+        sys.modules[spec.name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except BaseException:
+            sys.modules.pop(spec.name, None)
+            raise
         return mod
-    except Exception:  # noqa: BLE001 - optional integration, skip silently
+    except Exception as exc:  # noqa: BLE001 - optional integration
+        print(f"icecat: script failed to load ({type(exc).__name__})", file=sys.stderr)
         return None
 
 

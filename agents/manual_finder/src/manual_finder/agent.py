@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from dataclasses import asdict
@@ -19,7 +20,7 @@ from manual_finder.icecat import support_url, try_icecat
 from manual_finder.judge import Judge, normalize_model, pdf_info
 from manual_finder.prompts import AGENT_PROMPT
 from manual_finder.providers import SearchError, make_provider
-from manual_finder.result import ManualResult
+from manual_finder.result import ManualResult, summarize_rejections
 from manual_finder.telemetry import clip, trace_id_hex, tracer
 from manual_finder.tools import (
     MANUFACTURER_DOMAINS,
@@ -126,6 +127,7 @@ def _find_manual(
         common = dict(
             brand=brand, model=model, provider=settings.search_provider,
             agent_model=settings.agent_model, judge_model=settings.judge_model, stats=stats,
+            rejections=summarize_rejections(state.rejections),
         )
         if accepted:
             cand: Candidate = accepted["candidate"]
@@ -137,7 +139,7 @@ def _find_manual(
         if state.fallback is not None:
             cand, v = state.fallback
             return ManualResult(
-                outcome="accepted", kind="owner", path=str(cand.path),
+                outcome="accepted", kind=v.kind, path=str(cand.path),
                 source_url=cand.url, judge=asdict(v), **common,
             )
         nothing_worked = agent_failed  # accepted/fallback were handled above
@@ -182,6 +184,33 @@ def _find_manual(
     return finish()
 
 
+def _write_sidecar(result: ManualResult, category: str | None) -> None:
+    """Write manual.json next to the accepted PDF; failure never changes the outcome."""
+    target = Path(result.path).parent / "manual.json"  # type: ignore[arg-type]
+    tmp = target.with_name("manual.json.tmp")
+    try:
+        verdict = result.judge or {}
+        data = {
+            "brand": result.brand,
+            "model": result.model,
+            "category": category,
+            "kind": verdict.get("kind"),
+            "model_match": verdict.get("model_match"),
+            "confidence": verdict.get("confidence"),
+            "source_url": result.source_url,
+            "found_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "trace_id": result.trace_id,
+        }
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, target)
+    except Exception as exc:  # noqa: BLE001
+        print(f"sidecar: write failed ({exc.__class__.__name__})", file=sys.stderr)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def find_manual(
     brand: str,
     model: str,
@@ -206,4 +235,6 @@ def find_manual(
         root.set_attribute("kind", result.kind or "")
         root.set_attribute("source_url", clip(result.source_url or ""))
         result.trace_id = trace_id_hex(root)
+        if result.outcome == "accepted" and result.path:
+            _write_sidecar(result, category)
         return result

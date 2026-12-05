@@ -22,8 +22,14 @@ Decide these fields:
 - model_match, one of:
   - "exact": the document is for exactly the target model.
   - "covers_model": the document lists the target model among the models it covers.
-  - "family_only": it is for a model family or sibling models, but the target
-    model is not named or covered.
+  - "family": the document covers the entire series / all models the target
+    belongs to (e.g. "T-Series", "All Models") without naming the exact target.
+    "family" requires the document's product type or series to match the target
+    model's series. A bare "All Models" from an unrelated product line of the
+    same brand (e.g. a dishwasher manual when the target is a refrigerator) is
+    "none", not "family".
+  - "family_only": it is for a DIFFERENT specific model in the same family;
+    the target model is not named or covered.
   - "none": it is for a different model.
 - confidence: a number from 0 to 1 for how sure you are.
 - reason: one short sentence.
