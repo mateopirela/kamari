@@ -179,6 +179,37 @@ def test_agent_exception_does_not_crash(env):
     assert r.outcome == "provider_error"
 
 
+def test_agent_failure_after_search_is_provider_error(env, capsys):
+    class Late(ScriptedModel):
+        def generate(self, messages, **kwargs):
+            if not self.script:
+                raise RuntimeError("model down")
+            return super().generate(messages, **kwargs)
+
+    r = run(env, Late([call("web_search", query="q1")]), JudgeModel(verdict()))
+    assert r.outcome == "provider_error"
+    cap = capsys.readouterr()
+    assert "agent failed: AgentGenerationError" in cap.err and "model down" not in cap.err
+
+
+def test_agent_failure_ignores_rejected_icecat(env, monkeypatch):
+    _, pdf = env
+    monkeypatch.setattr(agent_mod, "try_icecat", lambda *a, **k: pdf)
+
+    class Boom(ScriptedModel):
+        def generate(self, messages, **kwargs):
+            raise RuntimeError("down")
+
+    r = run(env, Boom([]), JudgeModel(verdict(model_match="none")))
+    assert r.outcome == "provider_error"
+
+
+def test_litellm_debug_info_suppressed():
+    import litellm
+
+    assert litellm.suppress_debug_info is True
+
+
 def test_icecat_service_verdict_skips_agent(env, monkeypatch):
     _, pdf = env
     monkeypatch.setattr(agent_mod, "try_icecat", lambda *a, **k: pdf)

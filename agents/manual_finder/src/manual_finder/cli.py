@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from manual_finder.config import VALID_PROVIDERS, load_settings
 from manual_finder.telemetry import setup_tracing
 
 _DEFAULT_ENV = Path(__file__).resolve().parents[2] / ".env"
-_EXIT = {"accepted": 0, "not_found": 2, "provider_error": 3}
+_EXIT = {"accepted": 0, "not_found": 4, "provider_error": 5}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -41,6 +42,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"config error: {e}", file=sys.stderr)
         return 1
 
+    if settings.search_provider.startswith("keenable"):
+        print("config error: keenable is phase 2", file=sys.stderr)
+        return 1
+
     missing = []
     if not settings.openai_api_key:
         missing.append("OPENAI_API_KEY")
@@ -54,13 +59,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    setup_tracing(settings)
     print(
         f"looking up {args.brand} {args.model} via {settings.search_provider} "
         f"(agent={settings.agent_model}, judge={settings.judge_model})",
         file=sys.stderr,
     )
-    result = find_manual(args.brand, args.model, args.category, settings)
+    # Third-party libraries may print to stdout; only the result JSON may go there.
+    with contextlib.redirect_stdout(sys.stderr):
+        setup_tracing(settings)
+        result = find_manual(args.brand, args.model, args.category, settings)
     print(f"outcome: {result.outcome}", file=sys.stderr)
     print(result.to_json())
     return _EXIT[result.outcome]

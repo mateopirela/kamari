@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import litellm
 from smolagents import LiteLLMModel, ToolCallingAgent
 from smolagents.monitoring import LogLevel
 
@@ -26,6 +28,9 @@ from manual_finder.tools import (
     make_tools,
     query_variants,
 )
+
+# litellm prints "Give Feedback / Get Help" blocks to stdout on model errors.
+litellm.suppress_debug_info = True
 
 MAX_STEPS = 12
 DEFAULT_DOWNLOADS = Path(__file__).resolve().parents[2] / "downloads"
@@ -135,7 +140,7 @@ def _find_manual(
                 outcome="accepted", kind="owner", path=str(cand.path),
                 source_url=cand.url, judge=asdict(v), **common,
             )
-        nothing_worked = agent_failed and not state.searches and not state.candidates
+        nothing_worked = agent_failed  # accepted/fallback were handled above
         no_search_ok = provider.attempts > 0 and provider.errors == provider.attempts
         if nothing_worked or no_search_ok or (state.judge_errors > 0 and judge.last_verdict is None):
             return ManualResult(outcome="provider_error", kind=None, **common)
@@ -171,8 +176,9 @@ def _find_manual(
     )
     try:
         agent.run(_task(brand, model, category))
-    except Exception:  # noqa: BLE001 - map through the result rules, never crash
+    except Exception as exc:  # noqa: BLE001 - map through the result rules, never crash
         agent_failed = True
+        print(f"agent failed: {exc.__class__.__name__}", file=sys.stderr)
     return finish()
 
 
