@@ -1,0 +1,140 @@
+import json
+
+import pytest
+from smolagents.models import ChatMessage, Model
+
+from manual_finder.judge import Judge, JudgeRejected, JudgeVerdict, stage1
+from manual_finder.tools import Candidate, RunState
+
+LONG = "Service manual body text for the refrigeration unit. " * 6
+
+
+class FakeModel(Model):
+    def __init__(self, content):
+        super().__init__(model_id="fake")
+        self.content = content
+        self.calls = []
+
+    def generate(self, messages, **kwargs):
+        self.calls.append(messages)
+        c = self.content if isinstance(self.content, str) else json.dumps(self.content)
+        return ChatMessage(role="assistant", content=c)
+
+
+def verdict(**kw):
+    d = dict(is_manual=True, kind="service", brand_match=True, model_match="exact",
+             confidence=0.9, reason="ok")
+    d.update(kw)
+    return d
+
+
+@pytest.fixture
+def setup(tmp_path, make_pdf):
+    def _make(content, searches=(), pdf=None):
+        pdf = pdf or make_pdf([LONG, "Model T-49 here. " + LONG, LONG, LONG, LONG])
+        state = RunState(run_dir=tmp_path)
+        state.searches.extend(searches)
+        state.candidates["c1"] = Candidate("c1", "http://x/a.pdf", pdf, 5, "")
+        model = FakeModel(content)
+        return Judge(model, "True", "T-49", state), model, state
+
+    return _make
+
+
+def answer(cid="c1"):
+    return {"candidate_id": cid, "claimed_kind": "service"}
+
+
+def test_accepts_service_exact(setup):
+    j, _, _ = setup(verdict())
+    assert j.check(answer(), None, agent=None) is True
+    assert j.last_verdict.kind == "service"
+
+
+def test_accepts_json_string_and_fences(setup):
+    j, _, _ = setup("```json\n" + json.dumps(verdict()) + "\n```")
+    assert j.check(json.dumps(answer())) is True
+
+
+def test_rejects_family_only(setup):
+    j, _, st = setup(verdict(model_match="family_only"))
+    with pytest.raises(JudgeRejected) as e:
+        j.check(answer())
+    assert "family" in str(e.value) and "add the exact model number" in str(e.value)
+    assert st.rejections
+
+
+def test_rejection_hints(setup):
+    j, _, _ = setup(verdict(kind="installation"))
+    with pytest.raises(JudgeRejected, match="service"):
+        j.check(answer())
+    j, _, _ = setup(verdict(model_match="none"))
+    with pytest.raises(JudgeRejected, match="model-number spelling variant"):
+        j.check(answer())
+    j, _, _ = setup(verdict(is_manual=False))
+    with pytest.raises(JudgeRejected, match="service"):
+        j.check(answer())
+
+
+def test_rejects_low_confidence(setup):
+    j, _, _ = setup(verdict(confidence=0.6))
+    with pytest.raises(JudgeRejected):
+        j.check(answer())
+
+
+def test_owner_kept_as_fallback_when_few_service_searches(setup):
+    j, _, st = setup(verdict(kind="owner"), searches=["T-49 service manual", "T-49 manual"])
+    with pytest.raises(JudgeRejected, match="fallback"):
+        j.check(answer())
+    assert st.fallback is not None and st.fallback[0].id == "c1"
+
+
+def test_owner_accepted_after_three_service_searches(setup):
+    j, _, st = setup(
+        verdict(kind="owner"),
+        searches=["a service", "b technical", "c repair manual", "d"],
+    )
+    assert j.check(answer()) is True
+    assert st.fallback is None
+
+
+def test_bad_json_from_judge_is_rejection(setup):
+    j, _, _ = setup("sure! it's a manual")
+    with pytest.raises(JudgeRejected, match="unparseable"):
+        j.check(answer())
+    assert j.last_verdict.reason == "judge output unparseable"
+
+
+def test_unknown_candidate_id(setup):
+    j, _, st = setup(verdict())
+    with pytest.raises(JudgeRejected, match="unknown candidate_id"):
+        j.check(answer("nope"))
+    assert st.rejections
+
+
+def test_bad_answer_shape(setup):
+    j, _, _ = setup(verdict())
+    with pytest.raises(JudgeRejected):
+        j.check("not json")
+
+
+def test_stage1_failure_rejects_without_model_call(setup, make_pdf):
+    j, m, _ = setup(verdict(), pdf=make_pdf([LONG, LONG]))
+    with pytest.raises(JudgeRejected, match="too few pages"):
+        j.check(answer())
+    assert m.calls == []
+
+
+def test_text_pdf_sends_text(setup):
+    j, m, _ = setup(verdict())
+    j.check(answer())
+    content = m.calls[0][-1]["content"]
+    assert any(c["type"] == "text" and "Model T-49" in c["text"] for c in content)
+    assert not any(c["type"] == "image" for c in content)
+
+
+def test_scan_sends_images(setup, make_image_only_pdf):
+    j, m, _ = setup(verdict(), pdf=make_image_only_pdf(6))
+    j.check(answer())
+    content = m.calls[0][-1]["content"]
+    assert sum(c["type"] == "image" for c in content) == 3

@@ -58,6 +58,7 @@ def test_stage1_unparseable(tmp_path):
         ("t 49 hc", "T-49-HC", True),
         ("Models T-49, T-72", "T-49", True),
         ("Model T-49 HC", "T-49", True),
+        ("Rational iCombi Pro 6-1/1 service manual", "iCombi Pro 6-1/1", True),
         ("Model T-490 only", "T-49", False),
         ("XT-49", "T-49", False),
     ],
