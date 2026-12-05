@@ -4,14 +4,17 @@ Every function takes the connection first and commits its own transaction.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import psycopg
+from pgvector import HalfVector
 from psycopg.rows import dict_row
 
 from .constants import PIPELINE_VERSION, STEP_ORDER
-from .records import ModelEntry
+from .records import Chunk, ModelEntry
 
+EMBED_DIM = 3072
 _SOURCE_PRIORITY = {"sidecar": 0, "filename": 1, "cover": 2}
 
 
@@ -187,3 +190,88 @@ def documents_for_reindex(conn: psycopg.Connection, pipeline_version: int) -> li
     ).fetchall()
     conn.commit()
     return [r[0] for r in rows]
+
+
+@dataclass(frozen=True)
+class PublishResult:
+    version: int  # 0 when the document lost to a newer arrival and nothing was published
+    superseded: list[int]
+
+
+def _insert_chunks(
+    conn: psycopg.Connection, doc_id: int, version: int, chunks: list[Chunk],
+    vectors: list[list[float]],
+) -> None:
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO chunks (document_id, version, ordinal, page_start, page_end, page_label, "
+            "section_path, chunk_type, codes, text, embedding) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            [
+                (doc_id, version, c.ordinal, c.page_start, c.page_end, c.page_label,
+                 c.section_path, c.chunk_type, c.codes, c.text, HalfVector(v))
+                for c, v in zip(chunks, vectors, strict=True)
+            ],
+        )
+
+
+def publish(
+    conn: psycopg.Connection,
+    doc_id: int,
+    chunks: list[Chunk],
+    vectors: list[list[float]],
+    *,
+    pipeline_version: int,
+    embed_model: str,
+) -> PublishResult:
+    """Atomically make `doc_id` the indexed document for its (manual_key, kind_family).
+
+    The newest arrival (highest document id) wins. All writes happen in one transaction under
+    a per-manual_key advisory lock; any exception rolls everything back.
+    """
+    if len(chunks) != len(vectors):
+        raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
+    if any(len(v) != EMBED_DIM for v in vectors):
+        raise ValueError(f"every vector must have {EMBED_DIM} dimensions")
+    with conn.transaction():
+        key, family, active = conn.execute(
+            "SELECT manual_key, kind_family, active_version FROM documents WHERE id = %s",
+            (doc_id,),
+        ).fetchone()
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
+        newer = conn.execute(
+            "SELECT id FROM documents WHERE manual_key = %s AND kind_family = %s AND id > %s "
+            "AND active_version IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (key, family, doc_id),
+        ).fetchone()
+        if newer is not None:
+            conn.execute(
+                "UPDATE documents SET status = 'superseded', superseded_by = %s, "
+                "active_version = NULL, lease_until = NULL, updated_at = now() WHERE id = %s",
+                (newer[0], doc_id),
+            )
+            conn.execute("DELETE FROM chunks WHERE document_id = %s", (doc_id,))
+            return PublishResult(version=0, superseded=[doc_id])
+        older = [
+            r[0]
+            for r in conn.execute(
+                "UPDATE documents SET status = 'superseded', superseded_by = %s, "
+                "active_version = NULL, lease_until = NULL, updated_at = now() "
+                "WHERE manual_key = %s AND kind_family = %s AND id < %s AND status <> 'superseded' "
+                "RETURNING id",
+                (doc_id, key, family, doc_id),
+            ).fetchall()
+        ]
+        if older:
+            conn.execute("DELETE FROM chunks WHERE document_id = ANY(%s)", (older,))
+        # `active` was read before the lock, but only this document's own publishes change it.
+        version = (active or 0) + 1
+        _insert_chunks(conn, doc_id, version, chunks, vectors)
+        conn.execute(
+            "UPDATE documents SET active_version = %s, status = 'indexed', pipeline_version = %s, "
+            "embed_model = %s, ingested_at = now(), lease_until = NULL, updated_at = now() "
+            "WHERE id = %s",
+            (version, pipeline_version, embed_model, doc_id),
+        )
+        conn.execute("DELETE FROM chunks WHERE document_id = %s AND version <> %s", (doc_id, version))
+    return PublishResult(version=version, superseded=sorted(older))
