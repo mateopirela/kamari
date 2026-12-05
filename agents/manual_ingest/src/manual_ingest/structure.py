@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 from functools import lru_cache
 
 from lingua import Language, LanguageDetectorBuilder
@@ -12,6 +13,7 @@ from manual_ingest.records import CleanPage, Page, TextLine
 ZONE = 0.08
 RUNNING_SHARE = 0.5
 MIN_LANG_CHARS = 50
+MIN_RUNNING_PAGES = 3
 
 _LABEL = re.compile(r"^(?:Page\s+)?([A-Z]?\d{1,3}(?:-\d{1,3})?)$", re.IGNORECASE)
 _TOC_DOTS = re.compile(r"\.{3,}\s*\S+$")
@@ -49,7 +51,7 @@ def _key(line: TextLine) -> str:
 
 
 def _running_keys(pages: list[Page]) -> set[str]:
-    if len(pages) < 2:
+    if len(pages) < MIN_RUNNING_PAGES:
         return set()
     counts: Counter[str] = Counter()
     for page in pages:
@@ -81,11 +83,15 @@ def _figure_title(lines: list[TextLine]) -> str | None:
 
 
 def analyze(pages: list[Page]) -> list[CleanPage]:
-    running = _running_keys(pages)
+    # Reading order is not guaranteed by the parser: sort once, use everywhere.
+    analyzable = [
+        replace(p, lines=sorted(p.lines, key=lambda l: (l.top, l.x0)))
+        for p in pages
+        if p.kind != "scanned"
+    ]
+    running = _running_keys(analyzable)
     out: list[CleanPage] = []
-    for page in pages:
-        if page.kind == "scanned":
-            continue
+    for page in analyzable:
         label: str | None = None
         label_line: TextLine | None = None
         for l in page.lines:

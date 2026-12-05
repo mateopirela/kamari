@@ -80,3 +80,31 @@ def test_is_english():
     assert is_english(EN)
     assert is_english("short")
     assert not is_english("Retirez le panneau avant et débranchez l'alimentation électrique avant l'entretien.")
+
+
+def test_line_order_does_not_matter():
+    base = mk(1, ["Heading Wiring Diagram", "Lower View caption"], header="12", footer="Page G37", kind="figure")
+    shuffled = Page(base.index, base.width, base.height, list(reversed(base.lines)), base.char_count,
+                    base.image_coverage, kind="figure")
+    out = analyze([shuffled])[0]
+    assert out.label == "12"
+    assert out.title == "Heading Wiring Diagram"
+
+
+def test_small_doc_keeps_zone_lines():
+    pages = [mk(1, [EN], header="Step 1"), mk(2, [EN], header="Step 2")]
+    out = analyze(pages)
+    assert all(any(l.text.startswith("Step") for l in p.lines) for p in out)
+
+
+def test_three_page_doc_strips_repeated_header():
+    pages = [mk(i, [EN], header="Service Manual Model X") for i in range(1, 4)]
+    assert all(not any("Service Manual" in l.text for l in p.lines) for p in analyze(pages))
+
+
+def test_scanned_pages_do_not_dilute_running_share():
+    text = [mk(i, [EN], header="Service Manual Model X") for i in range(1, 5)]
+    scanned = [mk(i, [], kind="scanned") for i in range(5, 9)]
+    out = analyze(text + scanned)
+    assert len(out) == 4
+    assert all(not any("Service Manual" in l.text for l in p.lines) for p in out)
