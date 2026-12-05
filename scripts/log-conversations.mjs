@@ -15,7 +15,9 @@
  * (on Amazon Bedrock, like the app's agent) fills in what has to be judged:
  * the scenario, which manual pages each agent reply drew on, the notes a
  * technician would log, and the manual facts that came up. It is given only the
- * manual pages the agent was actually shown, so every fact traces to a page.
+ * manual pages the agent was actually shown (read from the PDFs in manuals/
+ * for TechnicianAgent turns, which log only citations), so every fact traces
+ * to a page.
  *
  * Needs, like scripts/import-manuals.mjs (your AWS login bypasses row level
  * security):
@@ -28,7 +30,7 @@
  *     -s eval-data/schema/diagnostic-conversation.schema.json -d "conversation-logs/*.json"
  *   node eval-data/check-conversations.mjs conversation-logs
  */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -40,6 +42,15 @@ const MAX_MANUAL_CHARS = 200_000;
 const STAND_IN = /knowledge-base lookup only|here is what the knowledge base has/;
 
 const MANUALS = JSON.parse(readFileSync("manuals/index.json", "utf8"));
+/** The TechnicianAgent's manual catalog, which titles the same files differently. */
+const CATALOG_PATH = "agents/technician/src/technician/catalog.json";
+const CATALOG = existsSync(CATALOG_PATH) ? JSON.parse(readFileSync(CATALOG_PATH, "utf8")) : [];
+
+/** The file in manuals/ a document title refers to, under either agent's naming. */
+export function fileForTitle(title) {
+  const listed = Object.entries(MANUALS).find(([, m]) => m.title === title)?.[0];
+  return listed ?? CATALOG.find((c) => c.title === title && MANUALS[c.filename])?.filename ?? null;
+}
 
 export const slug = (s) =>
   String(s)
@@ -49,11 +60,9 @@ export const slug = (s) =>
 
 /** The manual in manuals/ for this repair: by machine name, else by a retrieved document's title. */
 export function findManual(device, retrievedTitles = []) {
-  const entries = Object.entries(MANUALS);
-  const byMachine = entries.find(([, m]) => m.machine === device);
-  if (byMachine) return { file: byMachine[0], ...byMachine[1] };
-  const byTitle = entries.find(([, m]) => retrievedTitles.includes(m.title));
-  return byTitle ? { file: byTitle[0], ...byTitle[1] } : null;
+  const byMachine = Object.keys(MANUALS).find((f) => MANUALS[f].machine === device);
+  const file = byMachine ?? retrievedTitles.map(fileForTitle).find(Boolean);
+  return file ? { file, ...MANUALS[file] } : null;
 }
 
 /**
@@ -95,6 +104,43 @@ export function pagesShown(agentTurns) {
     }
   }
   return [...seen.values()].sort((a, b) => a.title.localeCompare(b.title) || a.page - b.page);
+}
+
+/**
+ * Pages the agent cited but whose text isn't in the log: the TechnicianAgent
+ * logs only its citations. { title, page, label }, label being the printed
+ * page number when known.
+ */
+export function pagesCited(agentTurns, shown = []) {
+  const have = new Set(shown.map((p) => `${p.title}#${p.page}`));
+  const cited = new Map();
+  const add = (title, page, label = null) => {
+    const key = `${title}#${page}`;
+    if (!title || !Number.isInteger(page) || have.has(key)) return;
+    if (!cited.has(key) || (label && !cited.get(key).label)) cited.set(key, { title, page, label });
+  };
+  for (const t of agentTurns) {
+    const reply = t.messages?.[1]?.content;
+    for (const s of (reply && typeof reply === "object" && reply.sources) || []) add(s.title, s.pdf_page, s.page_label);
+    for (const s of t.sources ?? []) for (const page of s.pages ?? []) add(s.title, page);
+  }
+  return [...cited.values()];
+}
+
+/** Fills in cited pages' text from the PDFs in manuals/; pages that can't be read are dropped. */
+async function readCited(cited) {
+  const { readDocText } = await import("../src/lib/doc-text.ts");
+  const files = new Map();
+  const out = [];
+  for (const c of cited) {
+    const file = fileForTitle(c.title);
+    if (!file || !existsSync(join("manuals", file))) continue;
+    if (!files.has(file))
+      files.set(file, (await readDocText(new Uint8Array(readFileSync(join("manuals", file))), file, "application/pdf"))?.pages ?? []);
+    const text = files.get(file)[c.page - 1];
+    if (text) out.push({ ...c, text });
+  }
+  return out;
 }
 
 /** What Claude fills in. The rest of the file is copied from the database. */
@@ -176,7 +222,7 @@ You are given the repair ticket, the technician's work notes, the conversation a
 - scenario: reported_issue as it arrived on the ticket; symptom as the technician confirmed it on site, in the manual's terms; root_cause and resolution as the conversation and notes establish them. If the conversation ended before a cause was found or a fix made, say exactly that ("Not determined in the conversation; last suspected ...") rather than guessing. difficulty: routine, moderate or hard, judged by how much diagnosis it took.
 - agent_sources: for each agent turn (by its turn number) that states something from the manual pages, the citations behind it, each written "<manual title> <section>, p. <page>". Leave out agent turns that state nothing from the manual. Cite only pages you were given.
 - expected_notes: the shop-log lines a technician would want from this conversation, in order: findings, measurements (with the numbers exactly as spoken), actions taken, parts (with part numbers exactly as written), and next steps. One fact per line, terse. minutes only where the technician said how long something took, else null. Take facts from what the technician reported or did, not from what the agent suggested but was never done.
-- knowledge: the manual facts the conversation relied on or that settled the diagnosis, each a self-contained statement true without the conversation, with the section heading it falls under and its page. For page, use the printed page number when it is visible in the page text (for example "2-11"); otherwise write "PDF p. N" with the page number given. Only facts that appear in the pages given. Include at least one if any page is relevant.
+- knowledge: the manual facts the conversation relied on or that settled the diagnosis, each a self-contained statement true without the conversation, with the section heading it falls under and its page. For page, use the printed page number when a page carries a printed attribute or the number is visible in the page text (for example "2-11"); otherwise write "PDF p. N" with the page number given. Only facts that appear in the pages given. Include at least one if any page is relevant.
 - source_notes: where the agent said something the pages don't support or contradict, where the manual is ambiguous, or where the record had to infer something; empty string if none.`;
 
 /** The user message for one repair. */
@@ -187,7 +233,8 @@ export function buildPrompt({ repair, notes, turns, pages, manual }) {
     if (budget <= 0) break;
     const text = p.text.slice(0, budget);
     budget -= text.length;
-    pageText.push(`<page manual=${JSON.stringify(p.title)} number="${p.page}">\n${text}\n</page>`);
+    const printed = p.label ? ` printed=${JSON.stringify(p.label)}` : "";
+    pageText.push(`<page manual=${JSON.stringify(p.title)} number="${p.page}"${printed}>\n${text}\n</page>`);
   }
   return [
     "<repair>",
@@ -269,17 +316,23 @@ async function load(db, repair) {
 }
 
 /** Converts one repair; returns the record, or a reason it was skipped. */
-export async function convert({ repair, chat, notes, turns: agentTurns }, { dryRun = false, ask = derive } = {}) {
+export async function convert(
+  { repair, chat, notes, turns: agentTurns },
+  { dryRun = false, ask = derive, readPages = readCited } = {},
+) {
   const turns = cleanTurns(chat);
   if (turns.length < 2) return { skipped: "no complete technician–agent exchange" };
   const titles = agentTurns.flatMap((t) => (t.sources ?? []).map((s) => s.title));
   const manual = findManual(repair.device, titles);
   if (!manual) return { skipped: `"${repair.device}" has no manual in manuals/index.json` };
-  const pages = pagesShown(agentTurns);
+  const shown = pagesShown(agentTurns);
+  const pages = [...shown, ...(await readPages(pagesCited(agentTurns, shown)))];
   const prompt = buildPrompt({ repair, notes, turns, pages, manual });
   if (dryRun) return { prompt };
-  const derived = await ask(prompt);
-  return { record: assemble({ repair, turns, manual, derived }) };
+  const record = assemble({ repair, turns, manual, derived: await ask(prompt) });
+  // The schema needs at least one manual fact; without one it isn't a usable record.
+  if (record.knowledge.length === 0) return { skipped: "no manual facts came up in the conversation" };
+  return { record };
 }
 
 async function main() {

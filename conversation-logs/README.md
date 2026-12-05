@@ -19,7 +19,9 @@ This runs [scripts/log-conversations.mjs](../scripts/log-conversations.mjs). For
    - the notes a technician would log
    - the manual facts that came up, each with its section and page
 
-   Claude sees only the manual pages the agent was shown during the conversation, so every fact traces to a page.
+   Claude sees only the manual pages the agent was shown during the conversation, so every fact traces to a page. The Bedrock and OpenAI paths log those pages' text. The TechnicianAgent logs only its citations, so for its turns the cited pages are read from the PDFs in `manuals/`.
+
+A repair is also skipped if no manual fact came up, because the schema needs at least one.
 
 A file is named `<machine>-<repair id>.json`. A repair is skipped when:
 - it has no complete exchange, or
