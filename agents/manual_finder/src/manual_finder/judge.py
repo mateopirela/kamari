@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import math
+import os
 import tempfile
 import time
 from dataclasses import asdict, dataclass
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from manual_finder.prompts import JUDGE_PROMPT, JUDGE_TEXT_BLOCK
 from manual_finder.telemetry import clip, tracer
+from manual_finder.untrusted import neutralize
 
 if TYPE_CHECKING:
     from smolagents.models import Model
@@ -25,6 +27,11 @@ MIN_PAGES = 4
 MIN_TEXT_CHARS = 200
 TEXT_PAGES = 10
 PARSE_TIMEOUT_S = 60
+
+
+def _child_env() -> dict[str, str]:
+    """Minimal environment for PDF subprocesses: no API keys or other secrets."""
+    return {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8"}
 
 
 def normalize_model(s: str) -> str:
@@ -43,6 +50,7 @@ def pdf_info(path: Path, max_pages: int = TEXT_PAGES) -> tuple[int | None, str]:
             capture_output=True,
             text=True,
             timeout=PARSE_TIMEOUT_S,
+            env=_child_env(),
         )
         if proc.returncode != 0:
             return None, ""
@@ -90,6 +98,7 @@ def stage1(path: Path, model: str) -> Stage1Result:
 # ---------------------------------------------------------------- stage 2
 
 STAGE2_TEXT_PAGES = 6
+STAGE2_MAX_CHARS = 24_000
 SCAN_IMAGE_PAGES = 3
 MIN_CONFIDENCE = 0.7
 SERVICE_SEARCHES_BEFORE_OWNER = 3
@@ -163,17 +172,21 @@ def render_pages(path: Path, n: int = SCAN_IMAGE_PAGES) -> list[Any]:
                 [sys.executable, "-I", "-m", "manual_finder.pdftext", "--render", str(path), out, str(n)],
                 capture_output=True,
                 timeout=PARSE_TIMEOUT_S,
+                env=_child_env(),
             )
         except (subprocess.TimeoutExpired, OSError):
             return []
         if proc.returncode != 0:
             return []
         images = []
-        for i in range(1, n + 1):
-            f = Path(out) / f"page-{i}.png"
-            if f.exists():
-                with Image.open(f) as im:
-                    images.append(im.convert("RGB"))
+        try:
+            for i in range(1, n + 1):
+                f = Path(out) / f"page-{i}.png"
+                if f.exists():
+                    with Image.open(f) as im:
+                        images.append(im.convert("RGB"))
+        except Exception:  # noqa: BLE001 - untrusted output; treat as unrenderable
+            return []
         return images
 
 
@@ -223,7 +236,7 @@ class Judge:
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         if s1.has_text:
             _, text = pdf_info(candidate.path, STAGE2_TEXT_PAGES)
-            content.append({"type": "text", "text": JUDGE_TEXT_BLOCK.format(text=text)})
+            content.append({"type": "text", "text": JUDGE_TEXT_BLOCK.format(text=neutralize(text[:STAGE2_MAX_CHARS]))})
         else:
             images = render_pages(candidate.path)
             if not images:

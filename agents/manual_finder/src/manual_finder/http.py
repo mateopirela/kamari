@@ -6,6 +6,7 @@ import time
 
 import requests
 
+USER_AGENT = "Mozilla/5.0 (compatible; manual-finder/0.1)"
 MAX_RETRY_AFTER_SECONDS = 30
 TRANSIENT_ATTEMPTS = 3
 TRANSIENT_BASE_DELAY_SECONDS = 1.0

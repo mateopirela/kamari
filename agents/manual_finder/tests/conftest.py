@@ -47,3 +47,18 @@ def _restore_environ():
     yield
     os.environ.clear()
     os.environ.update(snapshot)
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    """Offline tests: host names resolve to a public address, IP literals to themselves."""
+    import ipaddress
+
+    def resolve(host):
+        try:
+            ipaddress.ip_address(host)
+            return [host]
+        except ValueError:
+            return ["93.184.216.34"]
+
+    monkeypatch.setattr("manual_finder.netsafe._resolve", resolve)
