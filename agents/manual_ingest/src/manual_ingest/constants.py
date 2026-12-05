@@ -38,6 +38,10 @@ DEFAULT_K = 8
 
 # Retries
 MAX_TRANSIENT_RETRIES = 5
+REAP_MAX_ATTEMPTS = 20
+
+# Ops
+REAP_INTERVAL_S = 300
 
 # Statuses
 IN_PROGRESS_STATUSES = ("queued", "parsing", "ocr", "chunking", "embedding", "publishing")

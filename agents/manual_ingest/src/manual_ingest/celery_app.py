@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from celery import Celery
+from celery.signals import worker_process_init
 
 from manual_ingest.config import load_settings
-from manual_ingest.constants import SCAN_INTERVAL_S, VISIBILITY_TIMEOUT_S
+from manual_ingest.constants import REAP_INTERVAL_S, SCAN_INTERVAL_S, VISIBILITY_TIMEOUT_S
 
 _settings = load_settings()
 
@@ -22,6 +23,7 @@ app.conf.update(
     result_backend_transport_options={"visibility_timeout": VISIBILITY_TIMEOUT_S},
     task_routes={
         "scan_inbox": {"queue": "scan"},
+        "reap_stale": {"queue": "scan"},
         "parse_pdf": {"queue": "parse"},
         "chunk_document": {"queue": "parse"},
         "ocr_pages": {"queue": "ocr"},
@@ -30,5 +32,13 @@ app.conf.update(
     },
     beat_schedule={
         "scan-inbox": {"task": "scan_inbox", "schedule": float(SCAN_INTERVAL_S)},
+        "reap-stale": {"task": "reap_stale", "schedule": float(REAP_INTERVAL_S)},
     },
 )
+
+
+@worker_process_init.connect
+def _init_tracing(**_kwargs) -> None:
+    from manual_ingest import telemetry
+
+    telemetry.setup(_settings)

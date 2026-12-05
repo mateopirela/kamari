@@ -17,6 +17,9 @@ dependencies = [
   "opentelemetry-instrumentation-celery>=0.48b0",
 ]
 
+[project.scripts]
+manual-ingest = "manual_ingest.cli:main"
+
 [project.optional-dependencies]
 ocr = ["pytesseract>=0.3"]
 
