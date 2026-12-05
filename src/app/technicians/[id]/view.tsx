@@ -4,9 +4,16 @@ import { ArrowLeft, Bot, SendHorizontal } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { NoteComposer, Timeline, totalMinutes } from "@/components/activity";
 import { Avatar, ImageDropzone, PriorityBadge, field, fieldBase } from "@/components/ui";
 import { askAgent } from "@/lib/agent";
-import { STATUS_LABEL, dueInfo, type Repair, type Status } from "@/lib/data";
+import {
+  STATUS_LABEL,
+  dueInfo,
+  formatMinutes,
+  type Repair,
+  type Status,
+} from "@/lib/data";
 import { useStore } from "@/lib/store";
 
 const SUGGESTIONS = [
@@ -121,8 +128,10 @@ function AgentChat({ repair }: { repair: Repair }) {
 
 export default function WorkspacePage() {
   const { id } = useParams<{ id: string }>();
-  const { technicians, repairs, update, agentRepairId } = useStore();
+  const { technicians, repairs, events, update, addNote, agentRepairId } =
+    useStore();
   const [picked, setPicked] = useState<string | null>(agentRepairId);
+  const [tab, setTab] = useState<"agent" | "log">("agent");
 
   const tech = technicians.find((t) => t.id === id);
   if (!tech)
@@ -139,6 +148,10 @@ export default function WorkspacePage() {
     .filter((r) => r.technicianId === tech.id)
     .sort((a, b) => Number(a.status === "done") - Number(b.status === "done"));
   const selected = mine.find((r) => r.id === picked) ?? mine[0];
+  const history = selected
+    ? events.filter((e) => e.repairId === selected.id)
+    : [];
+  const logged = totalMinutes(history);
 
   return (
     <>
@@ -227,7 +240,11 @@ export default function WorkspacePage() {
                   className={fieldBase}
                   value={selected.status}
                   onChange={(e) =>
-                    update(selected.id, { status: e.target.value as Status })
+                    update(
+                      selected.id,
+                      { status: e.target.value as Status },
+                      tech.name,
+                    )
                   }
                 >
                   {Object.entries(STATUS_LABEL).map(([k, v]) => (
@@ -254,15 +271,55 @@ export default function WorkspacePage() {
                   <ImageDropzone
                     compact
                     onImages={(urls) =>
-                      update(selected.id, {
-                        images: [...selected.images, ...urls],
-                      })
+                      update(
+                        selected.id,
+                        { images: [...selected.images, ...urls] },
+                        tech.name,
+                      )
                     }
                   />
                 </div>
               </div>
             </div>
-            <AgentChat key={selected.id} repair={selected} />
+            <div className="flex items-center gap-1 border-b border-zinc-200 bg-white px-3 py-1.5">
+              {(
+                [
+                  ["agent", "Agent"],
+                  ["log", `Work log (${history.length})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setTab(key)}
+                  aria-pressed={tab === key}
+                  className={`rounded px-2.5 py-1 text-xs font-medium ${
+                    tab === key ? "bg-zinc-900 text-white" : "text-zinc-500"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+              {logged > 0 && (
+                <span className="ml-auto text-xs text-zinc-500">
+                  {formatMinutes(logged)} logged
+                </span>
+              )}
+            </div>
+            {tab === "agent" ? (
+              <AgentChat key={selected.id} repair={selected} />
+            ) : (
+              <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+                <div className="rounded-lg border border-zinc-200 bg-white p-3">
+                  <NoteComposer
+                    key={selected.id}
+                    onAdd={(text, minutes) =>
+                      addNote(selected.id, text, minutes, tech.name)
+                    }
+                  />
+                </div>
+                <Timeline events={history} />
+              </section>
+            )}
           </div>
         ) : (
           <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-zinc-300 text-sm text-zinc-400">

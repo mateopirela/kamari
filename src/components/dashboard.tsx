@@ -1,6 +1,7 @@
 "use client";
 
 import { Columns3, List, Plus, Search, X } from "lucide-react";
+import { ActivityFeed } from "./activity";
 import { useMemo, useState } from "react";
 import { columnOf, dueInfo } from "@/lib/data";
 import { useStore } from "@/lib/store";
@@ -9,8 +10,9 @@ import { PageHeader, primaryButton } from "./shell";
 import { TechniciansPanel } from "./technicians";
 
 export function Dashboard() {
-  const { repairs, technicians, assign, move, setOpenId, setCreating } =
+  const { repairs, technicians, events, assign, move, setOpenId, setCreating } =
     useStore();
+  const [side, setSide] = useState<"team" | "activity">("team");
   const [view, setView] = useState<"board" | "list">("board");
   const [query, setQuery] = useState("");
   const [techFilter, setTechFilter] = useState<string | null>(null);
@@ -140,14 +142,39 @@ export function Dashboard() {
         ) : (
           <RepairList {...listProps} />
         )}
-        <div className="hidden lg:flex">
-          <TechniciansPanel
-            technicians={technicians}
-            repairs={repairs}
-            selected={techFilter}
-            onSelect={setTechFilter}
-            onAssign={assign}
-          />
+        <div className="hidden flex-col gap-2 lg:flex">
+          <div className="flex rounded-md border border-zinc-200 bg-white p-0.5">
+            {(
+              [
+                ["team", "Team"],
+                ["activity", "Activity"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                onClick={() => setSide(key)}
+                aria-pressed={side === key}
+                className={`flex-1 rounded px-2.5 py-1 text-xs font-medium ${
+                  side === key ? "bg-zinc-900 text-white" : "text-zinc-500"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex min-h-0 flex-1">
+            {side === "team" ? (
+              <TechniciansPanel
+                technicians={technicians}
+                repairs={repairs}
+                selected={techFilter}
+                onSelect={setTechFilter}
+                onAssign={assign}
+              />
+            ) : (
+              <ActivityFeed events={events} onOpenRepair={setOpenId} />
+            )}
+          </div>
         </div>
       </div>
     </>

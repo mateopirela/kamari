@@ -1,29 +1,57 @@
 "use client";
 
-import { Bot, Trash2, X } from "lucide-react";
-import { useEffect } from "react";
+import { Bot, Clock, Trash2, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   PRIORITIES,
   STATUS_LABEL,
+  formatMinutes,
+  type ActivityEvent,
   type Repair,
   type Status,
   type Technician,
 } from "@/lib/data";
+import { NoteComposer, Timeline, totalMinutes } from "./activity";
 import { ImageDropzone, PriorityBadge, field } from "./ui";
+
+/** Edits locally and saves on blur, so one edit is one history entry. */
+function IssueField({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (v: string) => void;
+}) {
+  const [text, setText] = useState(value);
+  return (
+    <textarea
+      rows={4}
+      className={`${field} mt-1 resize-none`}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => text !== value && onCommit(text)}
+    />
+  );
+}
 
 export function RepairDrawer({
   repair,
   technicians,
+  events,
   onClose,
   onUpdate,
   onAssign,
+  onAddNote,
   onOpenAgent,
 }: {
   repair: Repair;
   technicians: Technician[];
+  /** This repair's history, newest first. */
+  events: ActivityEvent[];
   onClose: () => void;
   onUpdate: (id: string, patch: Partial<Repair>) => void;
   onAssign: (id: string, techId: string | null) => void;
+  onAddNote: (text: string, minutes?: number) => void;
   /** Undefined while the repair has no technician. */
   onOpenAgent?: () => void;
 }) {
@@ -32,6 +60,8 @@ export function RepairDrawer({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  const logged = totalMinutes(events);
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
@@ -129,11 +159,10 @@ export function RepairDrawer({
 
           <label className="block text-xs font-medium text-zinc-500">
             Reported issue
-            <textarea
-              rows={4}
-              className={`${field} mt-1 resize-none`}
+            <IssueField
+              key={`${repair.id}:${repair.issue}`}
               value={repair.issue}
-              onChange={(e) => onUpdate(repair.id, { issue: e.target.value })}
+              onCommit={(issue) => onUpdate(repair.id, { issue })}
             />
           </label>
 
@@ -169,6 +198,29 @@ export function RepairDrawer({
                   onUpdate(repair.id, { images: [...repair.images, ...urls] })
                 }
               />
+            </div>
+          </section>
+
+          <section className="border-t border-zinc-100 pt-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-medium text-zinc-500">
+                History ({events.length})
+              </h3>
+              {logged > 0 && (
+                <span className="inline-flex items-center gap-1 text-xs text-zinc-500">
+                  <Clock size={12} />
+                  {formatMinutes(logged)} logged
+                </span>
+              )}
+            </div>
+            <div className="mt-2 rounded-lg bg-zinc-50 p-3">
+              <NoteComposer
+                onAdd={onAddNote}
+                placeholder="Add a note to this repair…"
+              />
+            </div>
+            <div className="mt-4">
+              <Timeline events={events} />
             </div>
           </section>
         </div>

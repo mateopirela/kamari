@@ -109,6 +109,8 @@ function Frame({ children }: { children: ReactNode }) {
         <RepairDrawer
           repair={openRepair}
           technicians={s.technicians}
+          events={s.events.filter((e) => e.repairId === openRepair.id)}
+          onAddNote={(text, minutes) => s.addNote(openRepair.id, text, minutes)}
           onClose={() => s.setOpenId(null)}
           onUpdate={s.update}
           onAssign={s.assign}

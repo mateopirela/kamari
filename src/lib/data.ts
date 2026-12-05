@@ -269,3 +269,44 @@ export const DOCS: KnowledgeDoc[] = [
   { id: "d6", title: "Merrychef E101 magnetron fault: what actually fixed it", kind: "repair_note", category: "Oven", source: "Ana Morales", addedAt: day(-6) },
   { id: "d7", title: "True T-series parts and service manual", kind: "manual", category: "Refrigeration", source: "Parts Town", addedAt: day(-4) },
 ];
+
+export type EventType =
+  | "created"
+  | "assigned"
+  | "unassigned"
+  | "status"
+  | "priority"
+  | "due"
+  | "issue"
+  | "photo"
+  | "note";
+
+/** One entry in a repair's audit trail. Events are append-only. */
+export interface ActivityEvent {
+  id: string;
+  repairId: string;
+  at: number; // epoch ms
+  actor: string; // display name of who did it
+  type: EventType;
+  /** Reads after the actor's name ("assigned to Ana"); for notes, the note body. */
+  text: string;
+  /** Time logged with a note, in minutes. */
+  minutes?: number;
+}
+
+export function formatMinutes(minutes: number) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return [h && `${h}h`, m && `${m}m`].filter(Boolean).join(" ") || "0m";
+}
+
+export function timeAgo(at: number) {
+  const mins = Math.floor((Date.now() - at) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  if (mins < 60 * 24) return `${Math.floor(mins / 60)}h ago`;
+  return new Date(at).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
