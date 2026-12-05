@@ -16,7 +16,7 @@ from smolagents.monitoring import LogLevel
 
 from manual_finder.config import Settings
 from manual_finder.icecat import support_url, try_icecat
-from manual_finder.judge import Judge, JudgeRejected, normalize_model, pdf_info
+from manual_finder.judge import Judge, normalize_model, pdf_info
 from manual_finder.prompts import AGENT_PROMPT
 from manual_finder.providers import SearchError, make_provider
 from manual_finder.result import ManualResult
@@ -160,8 +160,8 @@ def _find_manual(
         try:
             judge_check({"candidate_id": "icecat", "claimed_kind": "owner"})
             return finish()
-        except JudgeRejected:
-            pass
+        except Exception:  # noqa: BLE001 - a bad Icecat file is just a rejection
+            accepted.clear()
 
     agent = ToolCallingAgent(
         tools=make_tools(provider, state),
