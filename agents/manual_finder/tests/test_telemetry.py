@@ -18,11 +18,16 @@ KEY = "ls-secret-key-123"
 
 @pytest.fixture(scope="session")
 def mem():
-    exporter = InMemorySpanExporter()
-    provider = setup_tracing(settings(langsmith_api_key=KEY), exporter=exporter)
+    exporters = {}
+
+    def factory(project):
+        return exporters.setdefault(project, InMemorySpanExporter())
+
+    provider = setup_tracing(settings(langsmith_api_key=KEY), exporter_factory=factory)
     assert provider is not None
     assert setup_tracing(settings(langsmith_api_key=KEY)) is provider  # idempotent
-    return exporter
+    exporters["_factory"] = factory
+    return exporters["p"]
 
 
 @pytest.fixture
@@ -74,3 +79,39 @@ def test_exporter_failure_does_not_break_lookup(env, mem):
 
     telemetry._provider.add_span_processor(SimpleSpanProcessor(Boom()))
     assert happy(env).outcome == "accepted"
+
+
+def test_attribute_length_capped(spans):
+    with telemetry.tracer.start_as_current_span("big") as sp:
+        sp.set_attribute("blob", "x" * 10000)
+    big = next(s for s in spans.get_finished_spans() if s.name == "big")
+    assert len(big.attributes["blob"]) == 4000
+
+
+def test_project_routing(env, mem):
+    cfg = settings(langsmith_api_key=KEY)
+    provider = telemetry._provider
+    router = telemetry._router
+    other = InMemorySpanExporter()
+    # Pre-seed the lazily created exporter for project "eval-x".
+    router._procs["eval-x"] = SimpleSpanProcessor(other)
+    mem.clear()
+    try:
+        assert setup_tracing(cfg, project="eval-x") is provider
+        happy(env)
+        assert any(s.name == "manual_finder.lookup" for s in other.get_finished_spans())
+        assert not mem.get_finished_spans()
+    finally:
+        setup_tracing(cfg, project="p")
+    happy(env)
+    assert any(s.name == "manual_finder.lookup" for s in mem.get_finished_spans())
+
+
+def test_search_span_has_no_exception_message(env, spans, monkeypatch):
+    import manual_finder.agent as agent_mod
+    from test_agent import FakeProvider
+
+    monkeypatch.setattr(agent_mod, "make_provider", lambda s: FakeProvider(fail=True))
+    run(env, ScriptedModel([]), JudgeModel(verdict()))
+    ss = [s for s in spans.get_finished_spans() if s.name == "search.serpapi"]
+    assert ss and all(s.attributes["error"] == "SearchError" and not s.events for s in ss)

@@ -43,7 +43,9 @@ class _TrackedProvider:
     def search(self, query: str, n: int = 10):
         self.attempts += 1
         # Only the query, hit count and error class are recorded: never URLs or keys.
-        with tracer.start_as_current_span(f"search.{self._name}") as span:
+        with tracer.start_as_current_span(
+            f"search.{self._name}", record_exception=False, set_status_on_exception=False
+        ) as span:
             span.set_attribute("query", clip(query))
             try:
                 hits = self._inner.search(query, n)
