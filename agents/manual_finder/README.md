@@ -23,13 +23,35 @@ The result is printed to stdout as JSON (outcome, kind, path, source_url, judge 
 stats, trace_id, rejections: the last 10 judge rejection reasons, each clipped to 300
 chars, so a not_found says why candidates were refused). Stdout carries only that JSON; progress and library noise go to stderr.
 
-For every accepted outcome (including Icecat hits) a `manual.json` sidecar is written
-next to the PDF, in the same run directory. Keys, in order: `brand`, `model`, `category`
-(or null), `kind` (`service`/`owner`) and `model_match` (`exact`/`covers_model`/`family`)
-from the accepted judge verdict, `confidence`, `source_url` (`"icecat"` for Icecat),
-`found_at` (UTC, `Z`, seconds), `trace_id`. It is written atomically; if the write fails
-the outcome is unchanged and `sidecar: write failed (<ExcClass>)` goes to stderr.
-Rejected or unused downloads and not_found runs get none.
+### Ingest inbox
+
+Every candidate is downloaded into `downloads/<run>/` (scratch, unchanged). An accepted
+manual (including Icecat hits) is additionally copied into the ingest inbox, `manuals_dir`
+(default `<repo>/manuals`, set with `MANUAL_FINDER_MANUALS_DIR` or `--manuals-dir`), where
+the ingest pipeline picks it up. Rejected downloads and not_found runs write nothing there.
+
+- Name: `<BRAND>-<MODELS>_<KIND>.pdf`. `BRAND` is the ingest code (Frymaster `FM`,
+  Hoshizaki `HOS`, Ice-O-Matic `ICE`, Merrychef `MCHF`, TurboChef `TBC`; matched
+  case-insensitively); an unknown brand is uppercased with non-alphanumerics removed
+  (`True` -> `TRUE`). `MODELS` is the requested model uppercased, whitespace, `/` and `.`
+  turned into `-`, anything outside `A-Z0-9-` dropped, repeated `-` collapsed.
+  `KIND` is `sm` (judge kind `service`) or `om` (`owner`). There is no `spm`: the judge does
+  not yet tell parts content apart.
+- Sidecar `<stem>.json`, keys in order: `brand` (as given), `manual_key` (stem without
+  `_<KIND>`), `models` (`[model as given]`), `doc_kind` (`service`/`owner`), `language`
+  (`en`), `source_url` (`"icecat"` for Icecat), `found_at` (UTC, `Z`), then the finder's
+  extras: `category` (or null), `kind_code` (`sm`/`om`), `model_match`, `confidence`,
+  `trace_id`. Kind and match come from the accepted judge verdict, not the agent's claim.
+- Write order: sidecar via `.json.tmp` then rename, then the PDF via `.pdf.part` then
+  rename, so the watcher never sees a partial file.
+- Never overwrites: if `<stem>.pdf` exists with the same sha256 nothing is rewritten
+  (`manual_path` points at it); with different bytes neither file is written, the outcome
+  stays accepted, `manual_path` is null and stderr says
+  `inbox: <stem>.pdf exists with different content; kept new copy at <downloads path>`.
+  Any other failure prints `inbox: write failed (<ExcClass>)` and the outcome is unchanged.
+- Result JSON: `path` is the downloads copy, `manual_path` the inbox PDF (or null).
+- The eval harness also calls `find_manual`, so set `MANUAL_FINDER_MANUALS_DIR` to a scratch
+  folder when running it, or eval runs will add files to the real inbox.
 
 Flags (all optional; they override the environment and `.env`):
 
@@ -37,6 +59,7 @@ Flags (all optional; they override the environment and `.env`):
 - `--provider {serpapi,keenable,keenable+fetch}`: search provider. The Keenable providers
   are phase 2 and exit with `config error: keenable is phase 2`.
 - `--agent-model MODEL`, `--judge-model MODEL`: LiteLLM model names.
+- `--manuals-dir PATH`: ingest inbox for accepted manuals (default `<repo>/manuals`).
 - `--env-file PATH`: env file (default: `.env` in the package root, whatever the cwd).
 
 Exit codes:

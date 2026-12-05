@@ -29,6 +29,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 DEFAULT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+DEFAULT_MANUALS_DIR = Path(__file__).resolve().parents[4] / "manuals"  # <repo>/manuals
 VALID_PROVIDERS = {"serpapi", "keenable", "keenable+fetch"}
 
 
@@ -45,6 +46,7 @@ class Settings:
     langsmith_api_key: str | None
     langsmith_project: str
     langsmith_endpoint: str
+    manuals_dir: Path
 
     def __repr__(self) -> str:
         parts = []
@@ -68,6 +70,7 @@ _ENV = {
     "langsmith_api_key": ("LANGSMITH_API_KEY", None),
     "langsmith_project": ("LANGSMITH_PROJECT", "manual-finder"),
     "langsmith_endpoint": ("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
+    "manuals_dir": ("MANUAL_FINDER_MANUALS_DIR", str(DEFAULT_MANUALS_DIR)),
 }
 
 
@@ -86,4 +89,5 @@ def load_settings(env_file: Path | None = None, **overrides: str | None) -> Sett
         raise ValueError(
             f"search_provider must be one of {sorted(VALID_PROVIDERS)}, got {values['search_provider']!r}"
         )
+    values["manuals_dir"] = Path(values["manuals_dir"])  # type: ignore[arg-type]
     return Settings(**values)  # type: ignore[arg-type]

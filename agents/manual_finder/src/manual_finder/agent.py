@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
+import shutil
 import sys
 import time
 from dataclasses import asdict
@@ -184,31 +187,96 @@ def _find_manual(
     return finish()
 
 
-def _write_sidecar(result: ManualResult, category: str | None) -> None:
-    """Write manual.json next to the accepted PDF; failure never changes the outcome."""
-    target = Path(result.path).parent / "manual.json"  # type: ignore[arg-type]
-    tmp = target.with_name("manual.json.tmp")
+# Brand name (lowercased, non-alphanumerics removed) -> ingest brand code.
+BRAND_CODES = {
+    "frymaster": "FM",
+    "hoshizaki": "HOS",
+    "iceomatic": "ICE",
+    "merrychef": "MCHF",
+    "turbochef": "TBC",
+}
+_KIND_CODES = {"service": "sm", "owner": "om"}  # no "spm": the judge can't tell parts content
+
+
+def _brand_code(brand: str) -> str:
+    key = re.sub(r"[^a-z0-9]", "", brand.lower())
+    return BRAND_CODES.get(key) or key.upper()
+
+
+def _model_code(model: str) -> str:
+    m = re.sub(r"[\s/.]", "-", model.upper())
+    m = re.sub(r"[^A-Z0-9-]", "", m)
+    return re.sub(r"-+", "-", m).strip("-")
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _save_to_inbox(result: ManualResult, category: str | None, manuals_dir: Path) -> None:
+    """Copy the accepted PDF plus a sidecar into the ingest inbox; never changes the outcome.
+
+    The sidecar goes first, then the PDF, each via a temp name and os.replace, so the
+    ingest watcher never sees a PDF without its sidecar or a half-written file.
+    """
+    tmp_files: list[Path] = []
+    created: list[Path] = []
     try:
         verdict = result.judge or {}
+        kind = verdict.get("kind") or result.kind
+        code = _KIND_CODES[kind]
+        manual_key = f"{_brand_code(result.brand)}-{_model_code(result.model)}"
+        stem = f"{manual_key}_{code}"
+        src = Path(result.path)  # type: ignore[arg-type]
+        pdf = manuals_dir / f"{stem}.pdf"
+        if pdf.exists():
+            if _sha256(pdf) == _sha256(src):
+                result.manual_path = str(pdf)
+            else:
+                print(
+                    f"inbox: {pdf.name} exists with different content; kept new copy at {src}",
+                    file=sys.stderr,
+                )
+            return
+        manuals_dir.mkdir(parents=True, exist_ok=True)
         data = {
             "brand": result.brand,
-            "model": result.model,
-            "category": category,
-            "kind": verdict.get("kind"),
-            "model_match": verdict.get("model_match"),
-            "confidence": verdict.get("confidence"),
+            "manual_key": manual_key,
+            "models": [result.model],
+            "doc_kind": kind,
+            "language": "en",
             "source_url": result.source_url,
             "found_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "category": category,
+            "kind_code": code,
+            "model_match": verdict.get("model_match"),
+            "confidence": verdict.get("confidence"),
             "trace_id": result.trace_id,
         }
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.replace(tmp, target)
+        js = manuals_dir / f"{stem}.json"
+        js_tmp = manuals_dir / f"{stem}.json.tmp"
+        tmp_files.append(js_tmp)
+        js_tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        had_sidecar = js.exists()
+        os.replace(js_tmp, js)
+        if not had_sidecar:
+            created.append(js)
+        part = manuals_dir / f"{stem}.pdf.part"
+        tmp_files.append(part)
+        shutil.copyfile(src, part)
+        os.replace(part, pdf)
+        result.manual_path = str(pdf)
     except Exception as exc:  # noqa: BLE001
-        print(f"sidecar: write failed ({exc.__class__.__name__})", file=sys.stderr)
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        print(f"inbox: write failed ({exc.__class__.__name__})", file=sys.stderr)
+        for f in tmp_files + created:
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def find_manual(
@@ -236,5 +304,5 @@ def find_manual(
         root.set_attribute("source_url", clip(result.source_url or ""))
         result.trace_id = trace_id_hex(root)
         if result.outcome == "accepted" and result.path:
-            _write_sidecar(result, category)
+            _save_to_inbox(result, category, settings.manuals_dir)
         return result
