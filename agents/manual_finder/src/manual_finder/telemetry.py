@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import logging
 import sys
 from typing import Callable
 
@@ -99,6 +100,8 @@ def setup_tracing(
         def factory(proj: str) -> SpanProcessor:  # synchronous, for tests
             return SimpleSpanProcessor(exporter_factory(proj))
 
+    # The SDK warns once per truncated attribute (logger opentelemetry.attributes); we truncate on purpose.
+    logging.getLogger("opentelemetry.attributes").setLevel(logging.ERROR)
     router = ProjectRouter(factory, project)
     provider = TracerProvider(span_limits=SpanLimits(max_span_attribute_length=4000))
     provider.add_span_processor(router)

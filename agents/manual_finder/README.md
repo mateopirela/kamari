@@ -20,7 +20,8 @@ uv run python -m manual_finder BRAND MODEL
 ```
 
 The result is printed to stdout as JSON (outcome, kind, path, source_url, judge verdict,
-stats, trace_id). Stdout carries only that JSON; progress and library noise go to stderr.
+stats, trace_id, rejections: the last 10 judge rejection reasons, each clipped to 300
+chars, so a not_found says why candidates were refused). Stdout carries only that JSON; progress and library noise go to stderr.
 
 Flags (all optional; they override the environment and `.env`):
 

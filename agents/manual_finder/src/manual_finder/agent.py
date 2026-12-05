@@ -19,7 +19,7 @@ from manual_finder.icecat import support_url, try_icecat
 from manual_finder.judge import Judge, normalize_model, pdf_info
 from manual_finder.prompts import AGENT_PROMPT
 from manual_finder.providers import SearchError, make_provider
-from manual_finder.result import ManualResult
+from manual_finder.result import ManualResult, summarize_rejections
 from manual_finder.telemetry import clip, trace_id_hex, tracer
 from manual_finder.tools import (
     MANUFACTURER_DOMAINS,
@@ -126,6 +126,7 @@ def _find_manual(
         common = dict(
             brand=brand, model=model, provider=settings.search_provider,
             agent_model=settings.agent_model, judge_model=settings.judge_model, stats=stats,
+            rejections=summarize_rejections(state.rejections),
         )
         if accepted:
             cand: Candidate = accepted["candidate"]

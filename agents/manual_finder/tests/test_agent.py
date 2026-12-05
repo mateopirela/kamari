@@ -289,3 +289,20 @@ def test_try_icecat_restores_env(tmp_path, monkeypatch):
     out = icecat.try_icecat("True", "T-49", tmp_path, _ice_settings())
     assert out == tmp_path / "icecat" and seen["tok"] == "tok-a"
     assert dict(os.environ) == before
+
+
+def test_not_found_result_lists_rejections(env):
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
+    r = run(env, am, JudgeModel(verdict(model_match="family_only")))
+    assert r.outcome == "not_found"
+    assert r.rejections and "family only" in r.rejections[0]
+    assert json.loads(r.to_json())["rejections"] == r.rejections
+
+
+def test_rejections_clipped_and_capped():
+    from manual_finder.result import summarize_rejections
+
+    out = summarize_rejections([f"r{i}" + "x" * 500 for i in range(15)])
+    assert len(out) == 10 and out[0].startswith("r5") and out[-1].startswith("r14")
+    assert all(len(x) == 300 for x in out)
+    assert summarize_rejections([]) == []
