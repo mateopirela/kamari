@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "log-conversations": "node scripts/log-conversations.mjs",
-    "test:technician-bridge": "node --experimental-strip-types --test tests/technician-agent.test.mts"
+    "test:technician-bridge": "node --experimental-strip-types --test tests/technician-agent.test.mts",
+    "export-conversation-logs": "node scripts/export-conversation-logs.mjs"
   },
   "dependencies": {
     "@anthropic-ai/bedrock-sdk": "^1.2.1",

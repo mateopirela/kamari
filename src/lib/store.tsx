@@ -494,6 +494,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     const find = (id: string) => latest.current.repairs.find((r) => r.id === id);
 
+    /**
+     * Once a repair is finished, asks the server to log its conversation in the
+     * eval format (conversation_logs). Fire and forget: the log is a by-product
+     * and must never hold up or undo marking the repair done.
+     */
+    const logIfFinished = (id: string, before: Repair, patch: Partial<Repair>) => {
+      if (patch.status !== "done" || before.status === "done") return;
+      void (async () => {
+        try {
+          await fetch("/api/conversation-log", {
+            method: "POST",
+            headers: { ...(await authHeader()), "content-type": "application/json" },
+            body: JSON.stringify({ repairId: id }),
+          });
+        } catch (e) {
+          console.warn("Conversation log was not requested", e);
+        }
+      })();
+    };
+
     return {
       update: (id: string, patch: Partial<Repair>) =>
         save(async () => {
@@ -503,6 +523,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           await writeRepair(id, patch);
           if (patch.images) await writePhotos(repair, patch.images);
           await logEvents(id, drafts);
+          logIfFinished(id, repair, patch);
         }),
 
       assign: (id: string, techId: string | null) =>
@@ -530,6 +551,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           await writeRepair(id, patch);
           await logEvents(id, drafts);
+          logIfFinished(id, repair, patch);
         }),
 
       create: (repair: NewRepair) =>
