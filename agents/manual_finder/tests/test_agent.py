@@ -466,14 +466,10 @@ def test_write_failure_keeps_outcome(env, monkeypatch, capsys):
 def test_pdf_write_failure_cleans_part_file(env, monkeypatch, capsys):
     import os
 
-    real = os.replace
+    def flaky(src, dst, *a, **k):
+        raise OSError("disk")
 
-    def flaky(src, dst):
-        if str(dst).endswith(".pdf"):
-            raise OSError("disk")
-        return real(src, dst)
-
-    monkeypatch.setattr(os, "replace", flaky)
+    monkeypatch.setattr(os, "link", flaky)
     r = run(env, _script(), JudgeModel(verdict()))
     assert r.outcome == "accepted"
     assert _files(env) == []
@@ -484,8 +480,9 @@ def test_sidecar_written_before_pdf(env, monkeypatch):
     import os
 
     order = []
-    real = os.replace
-    monkeypatch.setattr(os, "replace", lambda s, d: (order.append(Path(d).suffix), real(s, d))[1])
+    real_r, real_l = os.replace, os.link
+    monkeypatch.setattr(os, "replace", lambda s, d: (order.append(Path(d).suffix), real_r(s, d))[1])
+    monkeypatch.setattr(os, "link", lambda s, d: (order.append(Path(d).suffix), real_l(s, d))[1])
     run(env, _script(), JudgeModel(verdict()))
     assert order == [".json", ".pdf"]
 
@@ -497,3 +494,63 @@ def test_default_manuals_dir_is_repo_manuals():
     expected = Path(agent_mod.__file__).resolve().parents[4] / "manuals"
     assert s.manuals_dir == expected and expected.name == "manuals"
     assert expected.parent / "agents" / "manual_finder" == Path(agent_mod.__file__).resolve().parents[2]
+
+
+def test_race_other_writer_creates_different_pdf(env, monkeypatch, capsys):
+    import os
+
+    tmp, _ = env
+    d = tmp / "manuals"
+    real = os.link
+
+    def racing(src, dst, *a, **k):
+        Path(dst).write_bytes(b"other writer")
+        return real(src, dst, *a, **k)  # raises FileExistsError
+
+    monkeypatch.setattr(os, "link", racing)
+    r = run(env, _script(), JudgeModel(verdict()))
+    assert (d / "TRUE-T-49_sm.pdf").read_bytes() == b"other writer"
+    assert r.outcome == "accepted" and r.manual_path is None
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("inbox:")]
+    assert err == [f"inbox: TRUE-T-49_sm.pdf exists with different content; "
+                   f"kept new copy at {r.path}"]
+    assert _files(env) == ["TRUE-T-49_sm.pdf"]  # our sidecar rolled back, no temp files
+
+
+def test_race_other_writer_creates_identical_pdf(env, monkeypatch):
+    import os
+
+    tmp, _ = env
+    real = os.link
+
+    def racing(src, dst, *a, **k):
+        Path(dst).write_bytes(Path(src).read_bytes())
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "link", racing)
+    r = run(env, _script(), JudgeModel(verdict()))
+    assert r.manual_path == str(tmp / "manuals" / "TRUE-T-49_sm.pdf")
+    assert not [n for n in _files(env) if n.startswith(".") or n.endswith((".part", ".tmp"))]
+
+
+def test_existing_sidecar_without_pdf_is_replaced(env):
+    tmp, _ = env
+    d = tmp / "manuals"
+    d.mkdir()
+    (d / "TRUE-T-49_sm.json").write_text("stale")
+    run(env, _script(), JudgeModel(verdict()))
+    assert json.loads((d / "TRUE-T-49_sm.json").read_text())["manual_key"] == "TRUE-T-49"
+
+
+@pytest.mark.parametrize("brand,model", [("True", "///"), ("!!!", "T-49")])
+def test_unbuildable_name_refused(tmp_path, capsys, brand, model):
+    from manual_finder.result import ManualResult
+
+    src = tmp_path / "m.pdf"
+    src.write_bytes(b"%PDF-")
+    r = ManualResult(outcome="accepted", kind="service", brand=brand, model=model, provider="p",
+                     agent_model="a", judge_model="j", path=str(src), judge={"kind": "service"})
+    agent_mod._save_to_inbox(r, None, tmp_path / "manuals")
+    assert r.outcome == "accepted" and r.manual_path is None
+    assert f"inbox: cannot build file name for {brand} {model}" in capsys.readouterr().err
+    assert not (tmp_path / "manuals").exists()

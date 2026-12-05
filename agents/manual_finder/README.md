@@ -50,8 +50,13 @@ the ingest pipeline picks it up. Rejected downloads and not_found runs write not
   `inbox: <stem>.pdf exists with different content; kept new copy at <downloads path>`.
   Any other failure prints `inbox: write failed (<ExcClass>)` and the outcome is unchanged.
 - Result JSON: `path` is the downloads copy, `manual_path` the inbox PDF (or null).
-- The eval harness also calls `find_manual`, so set `MANUAL_FINDER_MANUALS_DIR` to a scratch
-  folder when running it, or eval runs will add files to the real inbox.
+- The PDF is published with a hard link, so a name that already exists (even one created
+  by a concurrent run) is never overwritten; temp files are unique per run.
+- If the brand or model leaves nothing after sanitising, nothing is written and stderr says
+  `inbox: cannot build file name for <brand> <model>`.
+- The eval harness writes accepted manuals to `<out-dir>/manuals-<stamp>`, never the live
+  inbox. Pass `--manuals-dir PATH` to `manual_finder.eval.run_eval` to opt in to real inbox
+  writes.
 
 Flags (all optional; they override the environment and `.env`):
 

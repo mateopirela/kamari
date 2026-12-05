@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import sys
 import time
 from dataclasses import asdict
@@ -217,23 +218,40 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _tmp_name(manuals_dir: Path, stem: str, suffix: str) -> Path:
+    fd, name = tempfile.mkstemp(dir=manuals_dir, prefix=f".{stem}.", suffix=suffix)
+    os.close(fd)
+    os.chmod(name, 0o644)
+    return Path(name)
+
+
 def _save_to_inbox(result: ManualResult, category: str | None, manuals_dir: Path) -> None:
     """Copy the accepted PDF plus a sidecar into the ingest inbox; never changes the outcome.
 
-    The sidecar goes first, then the PDF, each via a temp name and os.replace, so the
-    ingest watcher never sees a PDF without its sidecar or a half-written file.
+    The sidecar goes first, then the PDF, each via a unique temp file so concurrent runs
+    never share one. The PDF is published with os.link, which fails if the name exists, so
+    an existing manual can never be overwritten, even by a racing writer.
     """
-    tmp_files: list[Path] = []
-    created: list[Path] = []
+    tmps: list[Path] = []
+    sidecar_created: Path | None = None
+    linked = False
     try:
         verdict = result.judge or {}
         kind = verdict.get("kind") or result.kind
         code = _KIND_CODES[kind]
-        manual_key = f"{_brand_code(result.brand)}-{_model_code(result.model)}"
+        brand_code, model_code = _brand_code(result.brand), _model_code(result.model)
+        if not brand_code or not model_code:
+            print(
+                f"inbox: cannot build file name for {result.brand} {result.model}",
+                file=sys.stderr,
+            )
+            return
+        manual_key = f"{brand_code}-{model_code}"
         stem = f"{manual_key}_{code}"
         src = Path(result.path)  # type: ignore[arg-type]
         pdf = manuals_dir / f"{stem}.pdf"
-        if pdf.exists():
+
+        def existing() -> None:
             if _sha256(pdf) == _sha256(src):
                 result.manual_path = str(pdf)
             else:
@@ -241,6 +259,9 @@ def _save_to_inbox(result: ManualResult, category: str | None, manuals_dir: Path
                     f"inbox: {pdf.name} exists with different content; kept new copy at {src}",
                     file=sys.stderr,
                 )
+
+        if pdf.exists():
+            existing()
             return
         manuals_dir.mkdir(parents=True, exist_ok=True)
         data = {
@@ -258,23 +279,33 @@ def _save_to_inbox(result: ManualResult, category: str | None, manuals_dir: Path
             "trace_id": result.trace_id,
         }
         js = manuals_dir / f"{stem}.json"
-        js_tmp = manuals_dir / f"{stem}.json.tmp"
-        tmp_files.append(js_tmp)
+        js_tmp = _tmp_name(manuals_dir, stem, ".json.tmp")
+        tmps.append(js_tmp)
         js_tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         had_sidecar = js.exists()
         os.replace(js_tmp, js)
         if not had_sidecar:
-            created.append(js)
-        part = manuals_dir / f"{stem}.pdf.part"
-        tmp_files.append(part)
+            sidecar_created = js
+        part = _tmp_name(manuals_dir, stem, ".pdf.part")
+        tmps.append(part)
         shutil.copyfile(src, part)
-        os.replace(part, pdf)
-        result.manual_path = str(pdf)
+        try:
+            os.link(part, pdf)
+            linked = True
+            result.manual_path = str(pdf)
+        except FileExistsError:
+            existing()
     except Exception as exc:  # noqa: BLE001
         print(f"inbox: write failed ({exc.__class__.__name__})", file=sys.stderr)
-        for f in tmp_files + created:
+    finally:
+        for f in tmps:
             try:
                 f.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if sidecar_created is not None and not linked:
+            try:
+                sidecar_created.unlink(missing_ok=True)
             except OSError:
                 pass
 
