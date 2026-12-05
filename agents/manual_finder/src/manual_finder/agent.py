@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from smolagents import LiteLLMModel, ToolCallingAgent
+from smolagents.monitoring import LogLevel
 
 from manual_finder.config import Settings
 from manual_finder.icecat import support_url, try_icecat
@@ -72,7 +74,7 @@ def find_manual(
     downloads_root: Path | None = None,
 ) -> ManualResult:
     started = time.monotonic()
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     run_dir = (downloads_root or DEFAULT_DOWNLOADS) / f"{stamp}-{normalize_model(model)}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
@@ -81,10 +83,9 @@ def find_manual(
     judge = Judge(_model(model_factory, settings.judge_model, settings), brand, model, state)
     accepted: dict[str, Any] = {}
     agent: ToolCallingAgent | None = None
+    agent_failed = False
 
     def judge_check(final_answer, memory=None, agent=None):
-        import json
-
         ok = judge.check(final_answer, memory, agent=agent)
         data = json.loads(final_answer) if isinstance(final_answer, str) else final_answer
         accepted["candidate"] = state.candidates[data["candidate_id"]]
@@ -123,8 +124,9 @@ def find_manual(
                 outcome="accepted", kind="owner", path=str(cand.path),
                 source_url=cand.url, judge=asdict(v), **common,
             )
+        nothing_worked = agent_failed and not state.searches and not state.candidates
         no_search_ok = provider.attempts > 0 and provider.errors == provider.attempts
-        if no_search_ok or (state.judge_errors > 0 and judge.last_verdict is None):
+        if nothing_worked or no_search_ok or (state.judge_errors > 0 and judge.last_verdict is None):
             return ManualResult(outcome="provider_error", kind=None, **common)
         return ManualResult(
             outcome="not_found", kind=None,
@@ -147,6 +149,7 @@ def find_manual(
         tools=make_tools(provider, state),
         model=_model(model_factory, settings.agent_model, settings),
         max_steps=MAX_STEPS,
+        verbosity_level=LogLevel.OFF,
         final_answer_checks=[judge_check],
         instructions=AGENT_PROMPT.format(
             brand=brand, model=model,
@@ -156,5 +159,5 @@ def find_manual(
     try:
         agent.run(_task(brand, model, category))
     except Exception:  # noqa: BLE001 - map through the result rules, never crash
-        pass
+        agent_failed = True
     return finish()

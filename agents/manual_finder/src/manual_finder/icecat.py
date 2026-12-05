@@ -12,7 +12,16 @@ from manual_finder.config import Settings
 _SCRIPT = Path(__file__).resolve().parents[4] / "scripts" / "icecat_appliance_lookup.py"
 
 
+_cache: dict[Path, ModuleType | None] = {}
+
+
 def _load() -> ModuleType | None:
+    if _SCRIPT not in _cache:
+        _cache[_SCRIPT] = _load_uncached()
+    return _cache[_SCRIPT]
+
+
+def _load_uncached() -> ModuleType | None:
     if not _SCRIPT.is_file():
         return None
     try:
@@ -32,9 +41,13 @@ def try_icecat(brand: str, model: str, run_dir: Path, settings: Settings) -> Pat
     mod = _load()
     if mod is None:
         return None
-    # The script reads its tokens from the environment.
-    os.environ["ICECAT_API_TOKEN"] = settings.icecat_api_token
-    os.environ["ICECAT_CONTENT_TOKEN"] = settings.icecat_content_token
+    # The script reads its tokens from the environment; set them only around the call.
+    env = {
+        "ICECAT_API_TOKEN": settings.icecat_api_token,
+        "ICECAT_CONTENT_TOKEN": settings.icecat_content_token,
+    }
+    previous = {k: os.environ.get(k) for k in env}
+    os.environ.update(env)
     try:
         dest = run_dir / "icecat"
         outcome = mod.resolve_owner_manual(
@@ -42,6 +55,12 @@ def try_icecat(brand: str, model: str, run_dir: Path, settings: Settings) -> Pat
         )
     except Exception:  # noqa: BLE001
         return None
+    finally:
+        for k, v in previous.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     if outcome.destination and Path(outcome.destination).is_file():
         return Path(outcome.destination)
     return None

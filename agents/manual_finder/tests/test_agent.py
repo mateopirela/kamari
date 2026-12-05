@@ -5,6 +5,7 @@ from smolagents import Model
 from smolagents.models import ChatMessage, ChatMessageToolCall, ChatMessageToolCallFunction
 
 import manual_finder.agent as agent_mod
+import manual_finder.icecat as icecat
 from manual_finder.agent import find_manual
 from manual_finder.config import Settings
 from manual_finder.providers import SearchError, SearchHit
@@ -175,20 +176,65 @@ def test_agent_exception_does_not_crash(env):
             raise RuntimeError("model down")
 
     r = run(env, Boom([]), JudgeModel(verdict()))
-    assert r.outcome == "not_found"
+    assert r.outcome == "provider_error"
 
 
-def test_icecat_hit_skips_agent(env, monkeypatch):
-    tmp, pdf = env
+def test_icecat_service_verdict_skips_agent(env, monkeypatch):
+    _, pdf = env
     monkeypatch.setattr(agent_mod, "try_icecat", lambda *a, **k: pdf)
-    monkeypatch.setattr(agent_mod.Judge, "check", lambda self, fa, memory=None, agent=None: (
-        setattr(self, "last_verdict", _verdict_obj()) or True))
     am = ScriptedModel([])
-    r = run(env, am, JudgeModel(verdict()))
-    assert r.outcome == "accepted" and am.calls == []
-    assert r.source_url == "icecat"
+    r = run(env, am, JudgeModel(verdict(kind="service")))
+    assert r.outcome == "accepted" and r.kind == "service"
+    assert am.calls == [] and r.source_url == "icecat"
 
 
-def _verdict_obj():
-    from manual_finder.judge import JudgeVerdict
-    return JudgeVerdict(True, "owner", True, "exact", 0.9, "ok")
+def test_icecat_owner_is_fallback_and_agent_runs(env, monkeypatch):
+    _, pdf = env
+    monkeypatch.setattr(agent_mod, "try_icecat", lambda *a, **k: pdf)
+    am = ScriptedModel([])
+    r = run(env, am, JudgeModel(verdict(kind="owner")))
+    assert am.calls
+    assert r.outcome == "accepted" and r.kind == "owner"
+    assert r.source_url == "icecat" and r.path == str(pdf)
+
+
+def test_run_writes_nothing_to_stdout(env, capsys):
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
+    run(env, am, JudgeModel(verdict()))
+    assert capsys.readouterr().out == ""
+
+
+# --- try_icecat ---
+
+def _ice_settings(**kw):
+    return settings(icecat_api_token="tok-a", icecat_content_token="tok-c", **kw)
+
+
+def test_try_icecat_missing_tokens(tmp_path):
+    assert icecat.try_icecat("True", "T-49", tmp_path, settings()) is None
+
+
+def test_try_icecat_missing_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(icecat, "_SCRIPT", tmp_path / "nope.py")
+    assert icecat.try_icecat("True", "T-49", tmp_path, _ice_settings()) is None
+
+
+def test_try_icecat_restores_env(tmp_path, monkeypatch):
+    import os
+    import types
+
+    seen = {}
+
+    def resolve(brand, model, dest, log_path=None):
+        seen["tok"] = os.environ.get("ICECAT_API_TOKEN")
+        dest.write_bytes(b"%PDF-")
+        return types.SimpleNamespace(destination=str(dest))
+
+    mod = types.SimpleNamespace(resolve_owner_manual=resolve)
+    monkeypatch.setattr(icecat, "_load", lambda: mod)
+    monkeypatch.delenv("ICECAT_API_TOKEN", raising=False)
+    monkeypatch.setenv("ICECAT_CONTENT_TOKEN", "previous")
+    before = dict(os.environ)
+    out = icecat.try_icecat("True", "T-49", tmp_path, _ice_settings())
+    assert out == tmp_path / "icecat" and seen["tok"] == "tok-a"
+    assert dict(os.environ) == before
