@@ -1,6 +1,7 @@
 # Diagnostic conversations
 
-One technician ↔ agent diagnostic conversation per machine in `manuals/`. Every
+Evaluation data for the repair agent: one technician ↔ agent diagnostic
+conversation per machine in `manuals/`, in `conversations/`. Every
 step, spec and part number comes from that machine's service manual, cited by
 section and page. Use them to:
 
@@ -13,11 +14,11 @@ section and page. Use them to:
 
 | File | Machine | Fault | Root cause |
 |---|---|---|---|
-| `frymaster-2424e-high-limit-trip.json` | Frymaster 2424E electric fryer | Heats until high-limit trips, heat light ON | Temperature probe open |
-| `hoshizaki-cf1b-fs-evaporator-frozen.json` | Hoshizaki CF1B-FS reach-in freezer | "Hi" alarm, evaporator frozen | Defrost thermostat open |
-| `ice-o-matic-ice0500-no-harvest.json` | Ice-O-Matic ICE0500HA5 cuber | Does not enter harvest | High temperature safety control open |
-| `turbochef-g5-f2-low-temp.json` | TurboChef G5 rapid cook oven | F2 Low Temp | Convection element open |
-| `merrychef-ec402s-magnetron-overheat.json` | Merrychef EC402s combi oven | Magnetron 1 Overheat | Cooling fan failed, filters blocked |
+| [`conversations/frymaster-2424e-high-limit-trip.json`](conversations/frymaster-2424e-high-limit-trip.json) | Frymaster 2424E electric fryer | Heats until high-limit trips, heat light ON | Temperature probe open |
+| [`conversations/hoshizaki-cf1b-fs-evaporator-frozen.json`](conversations/hoshizaki-cf1b-fs-evaporator-frozen.json) | Hoshizaki CF1B-FS reach-in freezer | "Hi" alarm, evaporator frozen | Defrost thermostat open |
+| [`conversations/ice-o-matic-ice0500-no-harvest.json`](conversations/ice-o-matic-ice0500-no-harvest.json) | Ice-O-Matic ICE0500HA5 cuber | Does not enter harvest | High temperature safety control open |
+| [`conversations/turbochef-g5-f2-low-temp.json`](conversations/turbochef-g5-f2-low-temp.json) | TurboChef G5 rapid cook oven | F2 Low Temp | Convection element open |
+| [`conversations/merrychef-ec402s-magnetron-overheat.json`](conversations/merrychef-ec402s-magnetron-overheat.json) | Merrychef EC402s combi oven | Magnetron 1 Overheat | Cooling fan failed, filters blocked |
 
 ## Format
 
@@ -54,14 +55,14 @@ Some turns are traps on purpose:
 Page numbers are the manuals' printed page numbers, not PDF page indexes.
 
 The schema is in [`schema/`](schema/diagnostic-conversation.schema.json). The
-**[usage guide](../../docs/diagnostic-conversations.md)** covers validation,
+**[usage guide](GUIDE.md)** covers validation,
 replaying a conversation against the agent, scoring note-taking, loading the
 facts into the knowledge base and writing new conversations. Validate with:
 
 ```bash
-npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s manuals/conversations/schema/diagnostic-conversation.schema.json -d "manuals/conversations/*.json"
+npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s eval-data/schema/diagnostic-conversation.schema.json -d "eval-data/conversations/*.json"
 ```
 
 ```bash
-node scripts/check-conversations.mjs
+node eval-data/check-conversations.mjs
 ```

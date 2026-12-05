@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mateopirela/kamari/manuals/conversations/schema/diagnostic-conversation.schema.json",
+  "$id": "https://github.com/mateopirela/kamari/eval-data/schema/diagnostic-conversation.schema.json",
   "title": "Diagnostic conversation",
-  "description": "One technician-agent diagnostic conversation about one machine, grounded in that machine's service manual. See docs/diagnostic-conversations.md.",
+  "description": "One technician-agent diagnostic conversation about one machine, grounded in that machine's service manual. See eval-data/GUIDE.md.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "id", "equipment", "scenario", "conversation", "expected_notes", "knowledge"],

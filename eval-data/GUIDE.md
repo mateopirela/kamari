@@ -1,6 +1,6 @@
 # Diagnostic conversations: how to use them
 
-`manuals/conversations/` holds one worked diagnostic conversation per machine in
+`eval-data/conversations/` holds one worked diagnostic conversation per machine in
 `manuals/`. In each one, a technician talks a fault through with the repair
 agent from first symptom to verified fix. Every procedure, spec and part number
 in it comes from that machine's service manual, cited by section and printed
@@ -23,7 +23,7 @@ One file serves three jobs:
 
 ## The format
 
-The schema is [`manuals/conversations/schema/diagnostic-conversation.schema.json`](../manuals/conversations/schema/diagnostic-conversation.schema.json)
+The schema is [`eval-data/schema/diagnostic-conversation.schema.json`](../eval-data/schema/diagnostic-conversation.schema.json)
 (JSON Schema 2020-12). A file looks like this, trimmed:
 
 ```jsonc
@@ -95,15 +95,15 @@ What each part means, and the rules that keep it useful:
 Run both checks before committing a new or edited conversation:
 
 ```bash
-npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s manuals/conversations/schema/diagnostic-conversation.schema.json -d "manuals/conversations/*.json"
+npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s eval-data/schema/diagnostic-conversation.schema.json -d "eval-data/conversations/*.json"
 ```
 
 ```bash
-node scripts/check-conversations.mjs
+node eval-data/check-conversations.mjs
 ```
 
 The schema check covers structure: required fields, allowed values, and no `sources` on technician turns.
-[`scripts/check-conversations.mjs`](../scripts/check-conversations.mjs) covers what a schema can't express:
+[`eval-data/check-conversations.mjs`](check-conversations.mjs) covers what a schema can't express:
 - `id` matches the file name
 - the manual file exists
 - turns are numbered 1, 2, 3 … and alternate, starting with the technician and ending with the agent
@@ -140,7 +140,7 @@ filled from a conversation like this:
 import { readFileSync } from "node:fs";
 import { answer, type AgentContext } from "../src/lib/agent-server";
 
-const c = JSON.parse(readFileSync("manuals/conversations/turbochef-g5-f2-low-temp.json", "utf8"));
+const c = JSON.parse(readFileSync("eval-data/conversations/turbochef-g5-f2-low-temp.json", "utf8"));
 const repair: AgentContext["repair"] = {
   id: "EVAL-1",
   device: `${c.equipment.manufacturer} ${c.equipment.model}`,
@@ -258,7 +258,7 @@ folder.
    - Where the manual is silent, the agent says so instead of filling the gap.
 4. **Make it sound like the field.** Use short technician turns with shorthand, and add one turn that should produce no notes: a transcription glitch, a red herring the manual explains as normal, or an off-manual question.
 5. **End with a verified fix and a time spent,** so `expected_notes` exercises `minutes`.
-6. **Fill in the answer key,** `expected_notes` and `knowledge`. Then add a row for the file to the table in [`manuals/conversations/README.md`](../manuals/conversations/README.md).
+6. **Fill in the answer key,** `expected_notes` and `knowledge`. Then add a row for the file to the table in [`eval-data/README.md`](README.md).
 7. **Run both validators.**
 
 When the manual contradicts itself, pick the reading from the troubleshooting

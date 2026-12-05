@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * Checks the diagnostic conversations in manuals/conversations for what the
+ * Checks the diagnostic conversations in eval-data/conversations for what the
  * JSON Schema can't express. Run the schema check first (see
- * docs/diagnostic-conversations.md), then:
+ * eval-data/GUIDE.md), then:
  *
- *   node scripts/check-conversations.mjs
+ *   node eval-data/check-conversations.mjs
  *
  * Exits 1 when any file has a problem.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
-const DIR = "manuals/conversations";
+const DIR = "eval-data/conversations";
 const files = readdirSync(DIR).filter((f) => f.endsWith(".json"));
 let failed = 0;
 
