@@ -228,7 +228,7 @@ def _rejection_message(v: JudgeVerdict) -> str | None:
     if v.model_match == "family" and v.kind != "service":
         return (
             f"family-level manual that is not a service manual ({v.reason}). "
-            "Hint: add the exact model number to your search."
+            'Hint: Add "service" to your search terms.'
         )
     if v.kind not in ("service", "owner"):
         return f"wrong kind of document: {v.kind} ({v.reason}). Hint: add \"service\" to your search."

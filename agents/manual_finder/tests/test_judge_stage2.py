@@ -215,9 +215,17 @@ def test_family_service_accepted_after_three_searches(setup, make_pdf):
 def test_family_owner_rejected(setup, make_pdf):
     j, _, st = setup(verdict(kind="owner", model_match="family"),
                      searches=["a service", "b service", "c service"], pdf=_family_pdf(make_pdf))
-    with pytest.raises(JudgeRejected, match="family"):
+    with pytest.raises(JudgeRejected, match="family") as e:
         j.check(answer())
+    assert 'Add "service"' in str(e.value) and "exact model number" not in str(e.value)
     assert st.fallback is None
+
+
+def test_prompt_family_requires_matching_product_line():
+    from manual_finder.prompts import JUDGE_PROMPT
+
+    assert "product type or series" in JUDGE_PROMPT
+    assert "dishwasher" in JUDGE_PROMPT and '"none", not "family"' in JUDGE_PROMPT
 
 
 def test_family_service_replaces_owner_exact_fallback(setup, make_pdf):
