@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mateopirela/kamari/manuals/conversations/schema/diagnostic-conversation.schema.json",
+  "title": "Diagnostic conversation",
+  "description": "One technician-agent diagnostic conversation about one machine, grounded in that machine's service manual. See docs/diagnostic-conversations.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "equipment", "scenario", "conversation", "expected_notes", "knowledge"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": {
+      "description": "Stable identifier; equals the file name without .json.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "equipment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manufacturer", "model", "family", "category", "manual"],
+      "properties": {
+        "manufacturer": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "family": { "description": "Model family or variant the manual covers.", "type": "string" },
+        "category": {
+          "description": "One of the app's repair categories (src/lib/data.ts CATEGORIES).",
+          "enum": ["Oven", "Refrigeration", "Ice machine", "Fryer", "Dishwasher", "Control board", "Other"]
+        },
+        "manual": {
+          "description": "Repo-relative path of the service manual the conversation is grounded in.",
+          "type": "string",
+          "pattern": "^manuals/.+\\.pdf$"
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reported_issue", "symptom", "root_cause", "resolution", "difficulty"],
+      "properties": {
+        "reported_issue": { "description": "The customer's complaint, as it would arrive on a repair ticket.", "type": "string" },
+        "symptom": { "description": "What the technician confirms on site, in the manual's terms.", "type": "string" },
+        "root_cause": { "type": "string" },
+        "resolution": { "type": "string" },
+        "difficulty": { "enum": ["routine", "moderate", "hard"] }
+      }
+    },
+    "conversation": {
+      "type": "array",
+      "minItems": 2,
+      "items": { "$ref": "#/$defs/turn" }
+    },
+    "expected_notes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/note" }
+    },
+    "knowledge": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/fact" }
+    },
+    "source_notes": {
+      "description": "Where the manual is ambiguous or contradicts itself, and which reading the conversation follows.",
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "turn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turn", "role", "text"],
+      "properties": {
+        "turn": { "description": "1-based position; consecutive, starting at 1.", "type": "integer", "minimum": 1 },
+        "role": {
+          "description": "Matches chat_messages.role: user is the technician, agent the assistant.",
+          "enum": ["user", "agent"]
+        },
+        "text": { "type": "string", "minLength": 1 },
+        "sources": {
+          "description": "Manual citations behind an agent turn: \"<manual> <section>, p. <page>\". Omit on user turns and on agent turns that state nothing from the manual.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "if": { "properties": { "role": { "const": "user" } } },
+      "then": { "not": { "required": ["sources"] } }
+    },
+    "note": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": { "enum": ["finding", "action", "measurement", "part", "next_step"] },
+        "text": { "description": "Terse shop-log line, one fact, numbers and part numbers exactly as spoken.", "type": "string", "minLength": 1 },
+        "minutes": { "description": "Time the technician said the work took.", "type": "integer", "minimum": 1, "maximum": 1440 }
+      }
+    },
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fact", "source"],
+      "properties": {
+        "fact": { "description": "One self-contained statement from the manual, true without the conversation around it.", "type": "string", "minLength": 1 },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["section", "page"],
+          "properties": {
+            "section": { "type": "string", "minLength": 1 },
+            "page": { "description": "Printed page number(s) in the manual, not the PDF page index.", "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  }
+}

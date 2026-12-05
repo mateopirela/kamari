@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "id": "frymaster-2424e-high-limit-trip",
+  "equipment": {
+    "manufacturer": "Frymaster",
+    "model": "2424E",
+    "family": "Flatbottom Series Electric Fryers (1824E, 2424E and combinations), Thermatron controller",
+    "category": "Fryer",
+    "manual": "manuals/FM-2424E_spm.pdf"
+  },
+  "scenario": {
+    "reported_issue": "Fryer keeps tripping its high-limit during lunch service; heat light stays on.",
+    "symptom": "Fryer heats until the high-limit trips with the heat indicator ON.",
+    "root_cause": "Temperature probe failed open, so the Thermatron never sees setpoint and keeps calling for heat until the high-limit thermostat opens.",
+    "resolution": "Replaced temperature probe assembly 106-2148, reset the high-limit, recalibrated the Thermatron with an immersion thermometer.",
+    "difficulty": "routine"
+  },
+  "conversation": [
+    {
+      "turn": 1,
+      "role": "user",
+      "text": "On site with the 2424E electric flatbottom. Manager says it shut itself off twice during lunch and they had to hit the reset to get it going again. When I got here the heat light was still on."
+    },
+    {
+      "turn": 2,
+      "role": "agent",
+      "text": "That pattern, heating until the high-limit trips while the heat indicator is still ON, has its own line in the Control and Heating Problems table. The manual names two causes: a failed Thermatron controller or a failed temperature probe. The heat light being on tells us the controller is still calling for heat; it just never thinks the oil is hot enough.\n\nDo you have a known-good Thermatron controller on the truck to swap in? The manual's first step is controller substitution. If the fault follows the old controller, order a new controller. If it doesn't, the probe is the most likely cause.",
+      "sources": ["FM-2424E §1.17.1 Control and Heating Problems, p. 1-11"]
+    },
+    {
+      "turn": 3,
+      "role": "user",
+      "text": "No spare controller on me. Also the manager mentioned that when they first turn it on in the morning it clicks on and off for a while. Is that related?"
+    },
+    {
+      "turn": 4,
+      "role": "agent",
+      "text": "Probably not. That's the melt cycle. With the melt-cycle option enabled, the Thermatron cycles the elements about 5 seconds on and 15 seconds off until the oil reaches 150°F (66°C), then switches to normal operation. The manual lists it as normal behavior.\n\nWithout a spare controller, test the probe directly. Unplug all power cords first; this fryer can have more than one supply connection. Then disconnect the probe connector and measure across the two probe wires. On the current-style Thermatron system the probe has two black or two brown wires. Tell me the reading and the oil temperature.",
+      "sources": [
+        "FM-2424E §1.1 General (melt cycle), p. 1-1",
+        "FM-2424E §1.17.1 (fryer repeatedly cycles on and off when first started), p. 1-11",
+        "FM-2424E §1.15 Probe Resistance Chart, p. 1-9"
+      ]
+    },
+    {
+      "turn": 5,
+      "role": "user",
+      "text": "[background noise]"
+    },
+    {
+      "turn": 6,
+      "role": "agent",
+      "text": "I didn't catch that. What did the meter read across the probe wires, and roughly how warm is the oil?"
+    },
+    {
+      "turn": 7,
+      "role": "user",
+      "text": "Oil's cooled to about 80, my thermometer says 81. Meter shows OL across the two brown wires, wiggled the connector and still OL."
+    },
+    {
+      "turn": 8,
+      "role": "agent",
+      "text": "That's a failed probe. At 80°F the chart expects about 84,606 Ω (±3%). An open circuit means the controller never registers the oil heating up, so it keeps the contactor pulled in until the high-limit opens. That matches exactly what the kitchen is seeing.\n\nReplacement part: probe assembly 106-2148 (1824E/2424E temperature probe). Procedure 1.10:\n1. Unplug all power cords, drain the oil and leave the drain open.\n2. Lift out the element guardplate.\n3. Remove the two screws under the faceplate, tilt the faceplate down (the door comes with it), then remove the six screws on the top access cover. Push in on the high-limit reset switch so the panel slides down.\n4. Remove the probe bracket screws and the metal clamps holding the probe to the elements, then unplug the probe wiring.\n5. Loosen the probe with an open-end wrench and thread the wire out.",
+      "sources": [
+        "FM-2424E §1.15 Probe Resistance Chart, p. 1-9",
+        "FM-2424E §1.10 Replace Temperature Sensor and High-Limit Thermostat Probes, p. 1-5",
+        "FM-2424E parts list item 10: 106-2148 Probe Assembly, 1824E/2424E Temperature"
+      ]
+    },
+    {
+      "turn": 9,
+      "role": "user",
+      "text": "I've got a 106-2148 in the van. Anything I need to watch going back in?"
+    },
+    {
+      "turn": 10,
+      "role": "agent",
+      "text": "A few things from the manual:\n• Orient the new probe the same way as the old one and set it so it extends 1 inch beyond the front of the bracket before you tighten the bracket.\n• Make sure the springs are on each probe under each bracket.\n• Put Loctite PST567 on the replacement threads.\n• Torque the probe to 170–180 inch-pounds. Don't overtighten.\n• Reconnect the plug and reassemble in reverse order.\n\nAfter refilling, press the high-limit reset, bring the oil up and check the Thermatron calibration.",
+      "sources": ["FM-2424E §1.10 steps 12–15, p. 1-5 to 1-6"]
+    },
+    {
+      "turn": 11,
+      "role": "user",
+      "text": "Probe's in, torqued to 175 inch-pounds, oil's back in and heating. Set it to 350. Cycled at setpoint, my immersion thermometer reads 342."
+    },
+    {
+      "turn": 12,
+      "role": "agent",
+      "text": "Good, it's controlling now. To correct the 8°F offset, follow the Thermatron calibration procedure:\n1. With the oil stabilized at setpoint (elements cycling), loosen the knob setscrew.\n2. Rotate the knob so it points to the temperature your immersion thermometer reads, 342°F.\n3. Re-check with the immersion thermometer to confirm the setting.\n4. Re-tighten the setscrew at the calibrated position.",
+      "sources": ["FM-2424E §1.2 Thermatron Calibration, p. 1-1"]
+    },
+    {
+      "turn": 13,
+      "role": "user",
+      "text": "Done. Knob recalibrated, held 350 on the thermometer for 20 minutes, no trip. Spent about an hour and a half on this one total."
+    },
+    {
+      "turn": 14,
+      "role": "agent",
+      "text": "Great. Summary for the ticket: open temperature probe caused the high-limit trips; replaced probe 106-2148 with PST567 at 175 in-lb, reset the high-limit, recalibrated the Thermatron knob from 342°F to 350°F and verified a 20-minute hold with no trip. The morning on/off clicking is the normal melt cycle."
+    }
+  ],
+  "expected_notes": [
+    { "kind": "finding", "text": "Fryer heated until high-limit tripped with heat indicator ON (twice during lunch)" },
+    { "kind": "finding", "text": "Morning on/off clicking is the normal melt cycle (5 s on / 15 s off to 150°F)" },
+    { "kind": "measurement", "text": "Temperature probe (brown/brown) reads OL at 81°F oil; spec ~84,606 Ω at 80°F" },
+    { "kind": "finding", "text": "Temperature probe failed open" },
+    { "kind": "action", "text": "Replaced temperature probe 106-2148 with Loctite PST567, torqued 175 in-lb" },
+    { "kind": "part", "text": "106-2148 Probe Assembly, 1824E/2424E Temperature (fitted)" },
+    { "kind": "measurement", "text": "After repair, oil 342°F at 350°F setpoint" },
+    { "kind": "action", "text": "Recalibrated Thermatron knob; held 350°F for 20 min with no high-limit trip", "minutes": 90 }
+  ],
+  "knowledge": [
+    { "fact": "Heating until the high-limit trips with the heat indicator ON points to a failed temperature probe or controller; substitute a known-good controller first, and if that doesn't fix it the probe is the most likely cause.", "source": { "section": "1.17.1", "page": "1-11" } },
+    { "fact": "Heating until the high-limit trips with the heat indicator OFF points to a contactor failed closed or a failed element (after ruling out the controller).", "source": { "section": "1.17.1", "page": "1-11" } },
+    { "fact": "Melt cycle: elements cycle about 5 s on / 15 s off until 150°F (66°C), then the controller switches to normal operation.", "source": { "section": "1.1", "page": "1-1" } },
+    { "fact": "Current-style Thermatron probe (two black or two brown wires) resistance, ±3%: 70°F 108,130 Ω; 80°F 84,606 Ω; 100°F 53,020 Ω; 200°F 7,527 Ω; 300°F 1,729 Ω; 350°F 942 Ω.", "source": { "section": "1.15", "page": "1-9" } },
+    { "fact": "Probe replacement: probe extends 1 in. beyond the front of the bracket, springs under each bracket, Loctite PST567 on threads, torque 170–180 in-lb, do not overtighten.", "source": { "section": "1.10", "page": "1-5" } },
+    { "fact": "Thermatron calibration: at a stable setpoint, check with an immersion thermometer, loosen the knob setscrew, turn the knob to the measured temperature, re-check, re-tighten.", "source": { "section": "1.2", "page": "1-1" } },
+    { "fact": "Temperature probe assembly for 1824E/2424E is part 106-2148.", "source": { "section": "2.4 Electronics Components parts list, item 10", "page": "2-11" } },
+    { "fact": "Fryer may have more than one electrical supply connection; unplug all power cords before servicing.", "source": { "section": "1.1", "page": "1-1" } }
+  ]
+}

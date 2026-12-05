@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "id": "merrychef-ec402s-magnetron-overheat",
+  "equipment": {
+    "manufacturer": "Merrychef",
+    "model": "EC402s",
+    "family": "EC402s combination (microwave + convection) oven, US models, Version 3.0 control (serial 001200 onwards)",
+    "category": "Oven",
+    "manual": "manuals/MCHF-EC402s_spm.pdf"
+  },
+  "scenario": {
+    "reported_issue": "Oven shows \"Magnetron 1 Overheat\" during busy periods and stops cooking.",
+    "symptom": "Repeated Magnetron 1 Overheat. Air filters dirty; after cleaning, the error still recurs; little airflow from the rear vents.",
+    "root_cause": "Magnetron cooling fan failed (not running), so the magnetron's cooling air is inadequate and its thermistor exceeds 235°F.",
+    "resolution": "Cleaned air filters, replaced magnetron cooling fan 30Z1295, ran the microwave emission test after the repair.",
+    "difficulty": "routine"
+  },
+  "conversation": [
+    {
+      "turn": 1,
+      "role": "user",
+      "text": "Merrychef EC402s, version 3 display. Keeps throwing Magnetron 1 Overheat in the afternoon rush. They let it cool and it comes back."
+    },
+    {
+      "turn": 2,
+      "role": "agent",
+      "text": "The manual lists these causes for Magnetron 1 Overheat: blocked air filters, the oven sitting near a hot air source, the oven being run empty, cooling fan failure, or magnetron failure. The overheat tree starts with the cheapest one: pull the air filters and look at them.",
+      "sources": [
+        "Merrychef EC402s service manual, Error Messages (V3.0), p. 9",
+        "Merrychef EC402s service manual, Magnetron / Overheat issues, p. 34"
+      ]
+    },
+    {
+      "turn": 3,
+      "role": "user",
+      "text": "Filters were caked with grease. Cleaned them and put them back."
+    },
+    {
+      "turn": 4,
+      "role": "agent",
+      "text": "That alone may be the problem. Tell the staff the filters need regular cleaning; the user manual covers it. Two more checks from the tree while you're there:\n1. Location: is the oven away from major heat sources such as fryers, char-grills or hot exhaust?\n2. Cooling fan: with the oven running, is there noticeable airflow out of the vents at the rear?",
+      "sources": ["Merrychef EC402s service manual, Magnetron / Overheat issues, p. 34"]
+    },
+    {
+      "turn": 5,
+      "role": "user",
+      "text": "It's on its own counter, nothing hot next to it. Rear vents, I can barely feel anything coming out. Pulled the side panel and the magnetron cooling fan isn't turning at all. Blade spins free by hand."
+    },
+    {
+      "turn": 6,
+      "role": "agent",
+      "text": "That's the cooling fan failure branch: replace the fan. On the principal components list it's item 8, magnetron cooling fan, part 30Z1295. It's also on the recommended spares list.\n\nSafety, since you're working in the magnetron area: isolate the supply, and remember the high-voltage capacitor (2500 V, 0.88 µF) can hold charge. Discharge it before you reach in.\n\nFor context, each magnetron has a thermistor attached. The control raises the error when that thermistor goes above 235°F. With no cooling air, that's easy to hit under continuous load.",
+      "sources": [
+        "Merrychef EC402s service manual, Magnetron / Overheat issues, p. 34",
+        "Merrychef EC402s service manual, Principal components RHS item 8, p. 10",
+        "Merrychef EC402s service manual, Appendix 4 Recommended Spares, p. 41",
+        "Merrychef EC402s service manual, Microwave safety precautions, p. 3"
+      ]
+    },
+    {
+      "turn": 7,
+      "role": "user",
+      "text": "Had a 30Z1295 on the truck, it's in and running, good airflow out the back now. Anything I need to do before I hand it back?"
+    },
+    {
+      "turn": 8,
+      "role": "agent",
+      "text": "Yes. You've had panels off around the microwave system, so do the microwave emission test from the manual before returning the oven to service. If you want to confirm output too, the power output procedure checks the 1500 W microwave rating (IEC 705 method). Line voltage under load affects the result, so measure it.\n\nThen run a few cook cycles with food in the cavity and watch for the error. The manual lists running the oven empty as one of the overheat causes.",
+      "sources": [
+        "Merrychef EC402s service manual, Procedure for Microwave Emission test, p. 20–21",
+        "Merrychef EC402s service manual, Procedure for Power output measurement, p. 22",
+        "Merrychef EC402s service manual, Product specifications, p. 5"
+      ]
+    },
+    {
+      "turn": 9,
+      "role": "user",
+      "text": "Emission test passed. Ran it through lunch-style loads for 40 min, no overheat. Told the manager to clean the filters weekly."
+    },
+    {
+      "turn": 10,
+      "role": "agent",
+      "text": "Done. Summary: Magnetron 1 Overheat caused by a failed magnetron cooling fan, made worse by grease-blocked air filters; cleaned the filters, replaced cooling fan 30Z1295, emission test passed, 40 minutes of loaded cooking with no recurrence, staff told to clean the filters regularly."
+    }
+  ],
+  "expected_notes": [
+    { "kind": "finding", "text": "Repeated Magnetron 1 Overheat during afternoon rush" },
+    { "kind": "finding", "text": "Air filters caked with grease" },
+    { "kind": "action", "text": "Cleaned air filters" },
+    { "kind": "finding", "text": "Oven location clear of heat sources" },
+    { "kind": "finding", "text": "Little airflow from rear vents; magnetron cooling fan not running, blade spins freely" },
+    { "kind": "action", "text": "Replaced magnetron cooling fan; good airflow from rear vents" },
+    { "kind": "part", "text": "30Z1295 Magnetron Cooling Fan (fitted)" },
+    { "kind": "action", "text": "Microwave emission test passed" },
+    { "kind": "finding", "text": "40 min of loaded cooking with no overheat", "minutes": 40 },
+    { "kind": "next_step", "text": "Manager told to clean air filters weekly" }
+  ],
+  "knowledge": [
+    { "fact": "Magnetron 1 / 2 / 1 & 2 Overheat causes: blocked air filters, oven near a hot air source, oven used empty, cooling fan failure, magnetron failure. Clean the filters and let the oven cool.", "source": { "section": "Main features, error messages (V3.0)", "page": "9" } },
+    { "fact": "Ambient Overheat: temperature inside the casing exceeded its limit. Causes: blocked filters, restricted airflow to filters, nearby hot air source, circulation fan failure, combustion in the cavity.", "source": { "section": "Main features, error messages (V3.0)", "page": "9" } },
+    { "fact": "Cavity Overheat: cavity exceeded 565°F. Causes: blocked filters, restricted airflow, combustion (fire) in the cavity. Contact service.", "source": { "section": "Main features, error messages (V3.0)", "page": "9" } },
+    { "fact": "Overheat tree: clean air filters, check location away from heat sources, check for noticeable airflow from the rear vents (replace the cooling fan if not). Then for a magnetron error confirm the magnetron is actually hot, check sensor connections, replace the magnetron. For an ambient error, measure with a thermocouple inside the closed case: below 110°F check the 15-way ribbon cable and replace the relay PCB; above 110°F it's a cooling airflow or ambient problem.", "source": { "section": "Trouble Shooting Guide", "page": "34" } },
+    { "fact": "Each magnetron has an attached thermistor; the control reports an error when it exceeds 235°F. The ambient air sensor is on the relay PCB.", "source": { "section": "Trouble Shooting Guide", "page": "34" } },
+    { "fact": "Magnetron cooling fan is part 30Z1295 (principal components RHS item 8).", "source": { "section": "Principal components RHS / Appendix 4", "page": "10, 41" } },
+    { "fact": "Cavity sensor error: cavity didn't heat by 180°F in 10 minutes, or exceeded setpoint by more than 72°F while cooking (food load on fire). Temperature sensor is 1 kΩ ±5% at 200°C (392°F); 13.06 kΩ at 100°C.", "source": { "section": "Trouble Shooting Guide / Appendix 1", "page": "33, 35" } },
+    { "fact": "Output ratings: microwave 1500 W at 100% (IEC 705), convection 3250 W; supply 208 V 30 A or 240 V 40 A, 60 Hz, 2P + G.", "source": { "section": "Product specifications / Power output", "page": "5, 22" } },
+    { "fact": "Recommended spares include magnetron Panasonic 2M244 (30Z1171), HV capacitor 0.88 µF 2500 V (30Z1251), relay PCB (11K0004), 15-way ribbon cable (11Z0298), motor speed controller (30Z1293).", "source": { "section": "Appendix 4", "page": "41" } }
+  ]
+}
