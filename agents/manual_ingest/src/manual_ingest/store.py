@@ -234,11 +234,15 @@ def publish(
     if any(len(v) != EMBED_DIM for v in vectors):
         raise ValueError(f"every vector must have {EMBED_DIM} dimensions")
     with conn.transaction():
-        key, family, active = conn.execute(
-            "SELECT manual_key, kind_family, active_version FROM documents WHERE id = %s",
-            (doc_id,),
+        key, family = conn.execute(
+            "SELECT manual_key, kind_family FROM documents WHERE id = %s", (doc_id,)
         ).fetchone()
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
+        # Read after the lock: a concurrent publish of this or a newer document may have
+        # changed it (supersede nulls other documents' active_version).
+        active = conn.execute(
+            "SELECT active_version FROM documents WHERE id = %s FOR UPDATE", (doc_id,)
+        ).fetchone()[0]
         newer = conn.execute(
             "SELECT id FROM documents WHERE manual_key = %s AND kind_family = %s AND id > %s "
             "AND active_version IS NOT NULL ORDER BY id DESC LIMIT 1",
@@ -264,7 +268,6 @@ def publish(
         ]
         if older:
             conn.execute("DELETE FROM chunks WHERE document_id = ANY(%s)", (older,))
-        # `active` was read before the lock, but only this document's own publishes change it.
         version = (active or 0) + 1
         _insert_chunks(conn, doc_id, version, chunks, vectors)
         conn.execute(

@@ -106,6 +106,7 @@ def test_concurrent_publish_same_key_one_active(db):
         t.start()
     for t in threads:
         t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads)
     for c in conns:
         c.close()
     assert errors == []
@@ -151,3 +152,53 @@ def test_failed_publish_mid_transaction_rolls_back(db, monkeypatch):
     assert _count(db, b) == 0
     assert store.get_document(db, b)["status"] == "queued"
     assert _publish(db, b).superseded == [a]  # connection still usable
+
+
+def test_concurrent_publish_same_document(db):
+    a = _doc(db, 1)
+    _publish(db, a)  # active_version = 1, so both workers would compute version 2
+    schema = db.execute("SHOW search_path").fetchone()[0]
+    conns = []
+    for _ in range(2):
+        c = connect(os.environ["INGEST_TEST_DATABASE_URL"])
+        c.execute(f"SET search_path TO {schema}")
+        c.commit()
+        conns.append(c)
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def run(c):
+        try:
+            chunks, vecs = _chunks()
+            barrier.wait(timeout=10)
+            store.publish(c, a, chunks, vecs, pipeline_version=1, embed_model="m")
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=run, args=(c,)) for c in conns]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert not any(t.is_alive() for t in threads)
+    for c in conns:
+        c.close()
+    assert errors == []
+    d = store.get_document(db, a)
+    assert (d["status"], d["active_version"]) == ("indexed", 3)
+    assert db.execute(
+        "SELECT DISTINCT version FROM chunks WHERE document_id=%s", (a,)
+    ).fetchall() == [(3,)]
+    assert _count(db, a) == 2
+
+
+def test_superseded_inflight_document_loses_lease(db):
+    a, b = _doc(db, 1), _doc(db, 2)
+    assert store.claim(db, a, prev="queued", own="parsing", lease_s=600)
+    db.execute("UPDATE documents SET status='embedding' WHERE id=%s", (a,))
+    db.commit()
+    assert store.get_document(db, a)["lease_until"] is not None
+    _publish(db, b)
+    da = store.get_document(db, a)
+    assert (da["status"], da["lease_until"]) == ("superseded", None)
+    assert not store.claim(db, a, prev="embedding", own="publishing", lease_s=60)
