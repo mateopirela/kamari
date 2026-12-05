@@ -1,0 +1,20 @@
+{"brand": "Samsung", "model": "WF45T6000AW", "category": "Washer", "notes": "draft — user to confirm. Icecat miss; consumer appliance, should be easy on the manufacturer site"}
+{"brand": "HP", "model": "1FT72EA", "category": "Laptop", "notes": "draft — user to confirm. Icecat miss; off-domain negative control (laptop, not kitchen gear)", "expected_kind": "not_found"}
+{"brand": "Rational", "model": "iCombi Pro 6-1/1", "category": "Combi oven", "notes": "draft — user to confirm. Knowledge-base family, size variant"}
+{"brand": "Rational", "model": "iCombi Pro 10-1/1", "category": "Combi oven", "notes": "draft — user to confirm. Knowledge-base equipment", "expected_kind": "service"}
+{"brand": "Manitowoc", "model": "IYT0500A", "category": "Ice machine", "notes": "draft — user to confirm. Indigo NXT family, real model number", "expected_kind": "service"}
+{"brand": "Manitowoc", "model": "Indigo NXT", "category": "Ice machine", "notes": "draft — user to confirm. Family name only; exact model number not confirmed"}
+{"brand": "True", "model": "T-49", "category": "Refrigeration", "notes": "draft — user to confirm. Knowledge-base equipment; reach-in refrigerator"}
+{"brand": "True", "model": "T-49-HC", "category": "Refrigeration", "notes": "draft — user to confirm. Same unit with HC suffix; tests model-number normalisation"}
+{"brand": "True", "model": "T-23", "category": "Refrigeration", "notes": "draft — user to confirm. True T-series, smaller reach-in"}
+{"brand": "Vulcan", "model": "1VK45", "category": "Fryer", "notes": "draft — user to confirm. Knowledge-base equipment; gas fryer"}
+{"brand": "Hoshizaki", "model": "KM-520MAH", "category": "Ice machine", "notes": "draft — user to confirm. Knowledge-base family KM-520; exact suffix not confirmed"}
+{"brand": "Hobart", "model": "AM15", "category": "Dishwasher", "notes": "draft — user to confirm. Knowledge-base equipment"}
+{"brand": "TurboChef", "model": "Tornado 2", "category": "Oven", "notes": "draft — user to confirm. Knowledge-base equipment; family name only, exact model not confirmed"}
+{"brand": "Hobart", "model": "HL600", "category": "Mixer", "notes": "draft — user to confirm. Older mixer; obscure manual"}
+{"brand": "Scotsman", "model": "C0330MA-1A", "category": "Ice machine", "notes": "draft — user to confirm. Common cuber; model suffix not verified"}
+{"brand": "Pitco", "model": "SG14", "category": "Fryer", "notes": "draft — user to confirm. Common gas fryer family; suffixes omitted"}
+{"brand": "Cambro", "model": "UPC400", "category": "Holding cabinet", "notes": "draft — user to confirm. Passive cabinet; owner's manual expected, no service manual", "expected_kind": "owner"}
+{"brand": "Garland", "model": "US Range", "category": "Range", "notes": "draft — user to confirm. Family name only; deliberately ambiguous"}
+{"brand": "Beverage-Air", "model": "UR48", "category": "Refrigeration", "notes": "draft — user to confirm. Undercounter refrigerator family; suffix not confirmed"}
+{"brand": "Alto-Shaam", "model": "1200-TH-II", "category": "Holding cabinet", "notes": "draft — user to confirm. Halo Heat holding cabinet; not verified"}
