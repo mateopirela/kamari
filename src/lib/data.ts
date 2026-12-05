@@ -232,6 +232,10 @@ export interface ChatMessage {
   id: string;
   role: "user" | "agent";
   text: string;
+  /** Photos attached by the technician (data URLs). */
+  images?: string[];
+  /** IDs of knowledge-base documents the agent drew on. */
+  sources?: string[];
 }
 
 export type DocKind = "manual" | "schematic" | "repair_note";
@@ -243,6 +247,8 @@ export interface KnowledgeDoc {
   category: string;
   source: string;
   addedAt: string; // YYYY-MM-DD
+  /** Text of the document, when we have it (repair notes written in the app). */
+  content?: string;
 }
 
 export const DOC_KIND_LABEL: Record<DocKind, string> = {
@@ -265,8 +271,8 @@ export const DOCS: KnowledgeDoc[] = [
   { id: "d2", title: "Manitowoc Indigo NXT technician handbook", kind: "manual", category: "Ice machine", source: "Parts Town", addedAt: day(-28) },
   { id: "d3", title: "Hobart AM15 wiring diagram", kind: "schematic", category: "Dishwasher", source: "Parts Town", addedAt: day(-21) },
   { id: "d4", title: "TurboChef Tornado 2 control board schematic", kind: "schematic", category: "Control board", source: "Parts Town", addedAt: day(-18) },
-  { id: "d5", title: "Vulcan VK fryer ignition lockout checklist", kind: "repair_note", category: "Fryer", source: "Luis Herrera", addedAt: day(-9) },
-  { id: "d6", title: "Merrychef E101 magnetron fault: what actually fixed it", kind: "repair_note", category: "Oven", source: "Ana Morales", addedAt: day(-6) },
+  { id: "d5", title: "Vulcan VK fryer ignition lockout checklist", kind: "repair_note", category: "Fryer", source: "Luis Herrera", addedAt: day(-9), content: "Lockout after 3 tries is almost always the flame sensor or the ignition module. Clean the flame sensor rod first, then check for 24V at the module during the trial. If voltage is present and there is no spark, replace the module." },
+  { id: "d6", title: "Merrychef E101 magnetron fault: what actually fixed it", kind: "repair_note", category: "Oven", source: "Ana Morales", addedAt: day(-6), content: "E101 came back after swapping the magnetron alone. The real fault was a shorted HV diode taking the capacitor with it. Test both with the unit unplugged and discharged before ordering a magnetron." },
   { id: "d7", title: "True T-series parts and service manual", kind: "manual", category: "Refrigeration", source: "Parts Town", addedAt: day(-4) },
 ];
 
@@ -279,6 +285,7 @@ export type EventType =
   | "due"
   | "issue"
   | "photo"
+  | "agent"
   | "note";
 
 /** One entry in a repair's audit trail. Events are append-only. */

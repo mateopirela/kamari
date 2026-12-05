@@ -2,6 +2,7 @@
 
 import {
   ArrowRightLeft,
+  Bot,
   CalendarDays,
   Clock,
   Flag,
@@ -31,6 +32,7 @@ const ICON: Record<EventType, LucideIcon> = {
   due: CalendarDays,
   issue: Pencil,
   photo: ImagePlus,
+  agent: Bot,
   note: NotebookPen,
 };
 
@@ -107,21 +109,30 @@ export function Timeline({
 export function NoteComposer({
   onAdd,
   placeholder = "What did you find or do?",
+  offerKnowledgeBase = false,
 }: {
-  onAdd: (text: string, minutes?: number) => void;
+  onAdd: (text: string, minutes?: number, saveToKnowledgeBase?: boolean) => void;
   placeholder?: string;
+  /** Show a checkbox to also save the note as a knowledge-base repair note. */
+  offerKnowledgeBase?: boolean;
 }) {
   const [text, setText] = useState("");
   const [minutes, setMinutes] = useState("");
+  const [toKb, setToKb] = useState(false);
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         if (!text.trim()) return;
-        onAdd(text.trim(), Number(minutes) > 0 ? Math.round(Number(minutes)) : undefined);
+        onAdd(
+          text.trim(),
+          Number(minutes) > 0 ? Math.round(Number(minutes)) : undefined,
+          toKb,
+        );
         setText("");
         setMinutes("");
+        setToKb(false);
       }}
       className="space-y-2"
     >
@@ -133,7 +144,7 @@ export function NoteComposer({
         aria-label="Work note"
         className={`${field} resize-none`}
       />
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <label className="flex items-center gap-1.5 text-xs text-zinc-500">
           <Clock size={13} />
           <input
@@ -148,6 +159,16 @@ export function NoteComposer({
           />
           min spent
         </label>
+        {offerKnowledgeBase && (
+          <label className="flex items-center gap-1.5 text-xs text-zinc-500">
+            <input
+              type="checkbox"
+              checked={toKb}
+              onChange={(e) => setToKb(e.target.checked)}
+            />
+            Save to knowledge base
+          </label>
+        )}
         <button
           type="submit"
           disabled={!text.trim()}

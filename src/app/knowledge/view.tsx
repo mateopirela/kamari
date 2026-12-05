@@ -148,6 +148,11 @@ export default function KnowledgePage() {
                       <Icon size={15} className="shrink-0 text-zinc-400" />
                       {d.title}
                     </div>
+                    {d.content && (
+                      <p className="mt-1 line-clamp-2 max-w-xl pl-[23px] text-xs text-zinc-500">
+                        {d.content}
+                      </p>
+                    )}
                   </td>
                   <td className="px-3 py-2.5 text-zinc-600">
                     {DOC_KIND_LABEL[d.kind]}

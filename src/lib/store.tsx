@@ -57,7 +57,8 @@ interface Store extends Data {
   addTechnician: (tech: NewTechnician) => void;
   addDoc: (doc: Omit<KnowledgeDoc, "id" | "addedAt">) => void;
   removeDoc: (id: string) => void;
-  addMessage: (repairId: string, message: Omit<ChatMessage, "id">) => void;
+  /** A technician's question is also recorded in the repair's history. */
+  addMessage: (repairId: string, message: Omit<ChatMessage, "id">, by?: string) => void;
   setCompany: (patch: Partial<Company>) => void;
   reset: () => void;
   // UI state shared across pages
@@ -106,7 +107,14 @@ const seed = (): Data => ({
 function load(): Data {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...seed(), ...JSON.parse(raw) };
+    if (raw) {
+      const data: Data = { ...seed(), ...JSON.parse(raw) };
+      // Sample documents saved before note text existed pick it up from the seed.
+      data.docs = data.docs.map((d) =>
+        d.content ? d : { ...d, content: DOCS.find((x) => x.id === d.id)?.content },
+      );
+      return data;
+    }
   } catch {
     // Corrupt or unavailable storage: fall back to seed data.
   }
@@ -269,9 +277,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })),
       removeDoc: (id: string) =>
         setData((d) => ({ ...d, docs: d.docs.filter((x) => x.id !== id) })),
-      addMessage: (repairId: string, message: Omit<ChatMessage, "id">) =>
+      addMessage: (repairId: string, message: Omit<ChatMessage, "id">, by?: string) =>
         setData((d) => ({
           ...d,
+          events:
+            message.role === "user"
+              ? withEvents(d, repairId, by, [
+                  draft(
+                    "agent",
+                    message.text
+                      ? `asked the agent: "${message.text.length > 90 ? `${message.text.slice(0, 90)}…` : message.text}"`
+                      : "sent photos to the agent",
+                  ),
+                ])
+              : d.events,
           chats: {
             ...d.chats,
             [repairId]: [

@@ -54,20 +54,31 @@ export function PriorityBadge({ priority }: { priority: Priority }) {
   );
 }
 
-function readFiles(files: FileList | File[]): Promise<string[]> {
-  return Promise.all(
+const MAX_IMAGE_SIDE = 1280;
+
+/** Downscales a photo so phone pictures stay small enough to store and send. */
+async function toDataUrl(file: File): Promise<string | null> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    return canvas.toDataURL("image/jpeg", 0.8);
+  } catch {
+    return null; // Format the browser can't decode (e.g. HEIC outside Safari).
+  }
+}
+
+export async function readImages(files: Iterable<File>): Promise<string[]> {
+  const urls = await Promise.all(
     Array.from(files)
       .filter((f) => f.type.startsWith("image/"))
-      .map(
-        (f) =>
-          new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as string);
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(f);
-          }),
-      ),
+      .map(toDataUrl),
   );
+  return urls.filter((u): u is string => u !== null);
 }
 
 export function ImageDropzone({
@@ -82,7 +93,7 @@ export function ImageDropzone({
 
   const handle = async (files: FileList | null) => {
     if (!files?.length) return;
-    const urls = await readFiles(files);
+    const urls = await readImages(files);
     if (urls.length) onImages(urls);
   };
 

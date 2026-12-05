@@ -3,6 +3,7 @@
 import {
   BookOpen,
   ClipboardList,
+  HardHat,
   LayoutDashboard,
   Settings,
   Users,
@@ -34,6 +35,31 @@ function Frame({ children }: { children: ReactNode }) {
     .join("")
     .slice(0, 2)
     .toUpperCase();
+
+  // The technician's own view: no owner navigation, built for a phone.
+  if (pathname === "/tech" || pathname.startsWith("/tech/"))
+    return (
+      <div className="flex h-screen flex-col bg-zinc-50 text-zinc-900">
+        <header className="flex shrink-0 items-center gap-2 border-b border-zinc-200 bg-white px-4 py-2.5">
+          <span className="flex size-7 items-center justify-center rounded-lg bg-orange-600 text-white">
+            <Wrench size={15} />
+          </span>
+          <span className="text-[15px] font-semibold tracking-tight">Kamari</span>
+          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">
+            Technician
+          </span>
+          <Link
+            href="/"
+            className="ml-auto text-xs text-zinc-500 underline-offset-2 hover:underline"
+          >
+            Owner view
+          </Link>
+        </header>
+        <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-5">
+          {children}
+        </main>
+      </div>
+    );
 
   return (
     <div className="flex h-screen flex-col bg-zinc-50 text-zinc-900 md:flex-row">
@@ -90,7 +116,14 @@ function Frame({ children }: { children: ReactNode }) {
             );
           })}
         </ul>
-        <div className="mt-auto flex items-center gap-2.5 rounded-lg border border-zinc-200 p-2">
+        <Link
+          href="/tech"
+          className="mt-auto flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900"
+        >
+          <HardHat size={16} />
+          Technician view
+        </Link>
+        <div className="mt-2 flex items-center gap-2.5 rounded-lg border border-zinc-200 p-2">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-semibold text-white">
             {initials || "?"}
           </span>
