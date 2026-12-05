@@ -157,6 +157,17 @@ def test_fallback_owner_when_steps_exhausted(env):
     assert r.stats["steps"] >= 12
 
 
+def test_family_service_fallback_is_reported_as_service(env, make_pdf, monkeypatch):
+    fam = make_pdf(["T-Series service manual (All Models). " + LONG, LONG, LONG, LONG, LONG],
+                   name="fam.pdf")
+    data = fam.read_bytes()
+    monkeypatch.setattr("manual_finder.tools.request_with_retries", lambda *a, **k: FakeResp(data))
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
+    r = run(env, am, JudgeModel(verdict(kind="service", model_match="family")))
+    assert r.outcome == "accepted" and r.kind == "service"
+    assert r.judge["model_match"] == "family"
+
+
 def test_not_found_has_support_url(env):
     am = ScriptedModel([call("web_search", query="q1"), final("nope")])
     r = run(env, am, JudgeModel(verdict()))

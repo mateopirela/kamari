@@ -46,8 +46,17 @@ Exit codes:
 - `stats` has no `provider_calls` or `est_cost_usd`; derive cost from `searches` plus the
   token counts.
 - The `judge` field holds the stage-2 verdict only. Stage 1 (code checks) is not included.
-- Stage 1 requires the full model string in the PDF text (after normalisation); there is no
-  family-prefix route. This is intentional and safer: a near miss is rejected, not accepted.
+- Stage 1 requires the full model string in the PDF text (after normalisation), with one
+  exception: a family route. If the model's leading alphabetic prefix is followed by "series"
+  (e.g. "T-Series" for T-49) or the first 10 pages say "all models", the PDF passes stage 1
+  with `family_found`. Models with no alphabetic prefix have no family route. A near miss
+  (a different model) is still rejected.
+- Judge `model_match` has a `family` value: the manual covers the whole series / all models
+  without naming the exact model. It is accepted only for service manuals, and only after 3
+  service-focused searches have run; until then it is kept as a fallback. The final result
+  reports the fallback's real `kind` (`service` or `owner`) so a technician can tell a
+  family-wide service manual apart (`judge.model_match == "family"`). `family_only` (a
+  manual for a different specific model) is still rejected.
 - Rejected downloads stay under `downloads/<run>/` for inspection. Delete them manually.
 
 ## Provider eval

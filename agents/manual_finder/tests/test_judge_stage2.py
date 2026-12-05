@@ -192,6 +192,58 @@ def test_fallback_not_replaced_by_worse(setup):
     assert st.fallback is first
 
 
+def _family_pdf(make_pdf):
+    return make_pdf(["T-Series service manual (All Models). " + LONG, LONG, LONG, LONG, LONG])
+
+
+def test_family_service_fallback_before_three_searches(setup, make_pdf):
+    j, _, st = setup(verdict(kind="service", model_match="family"),
+                     searches=["T-49 service manual"], pdf=_family_pdf(make_pdf))
+    with pytest.raises(JudgeRejected, match="family-wide service manual kept as fallback"):
+        j.check(answer())
+    assert st.fallback is not None and st.fallback[1].model_match == "family"
+
+
+def test_family_service_accepted_after_three_searches(setup, make_pdf):
+    j, _, st = setup(verdict(kind="service", model_match="family"),
+                     searches=["a service", "b technical", "c repair manual"],
+                     pdf=_family_pdf(make_pdf))
+    assert j.check(answer()) is True
+    assert st.fallback is None
+
+
+def test_family_owner_rejected(setup, make_pdf):
+    j, _, st = setup(verdict(kind="owner", model_match="family"),
+                     searches=["a service", "b service", "c service"], pdf=_family_pdf(make_pdf))
+    with pytest.raises(JudgeRejected, match="family"):
+        j.check(answer())
+    assert st.fallback is None
+
+
+def test_family_service_replaces_owner_exact_fallback(setup, make_pdf):
+    j, _, st = setup(verdict(kind="owner", confidence=0.95))
+    with pytest.raises(JudgeRejected):
+        j.check(answer())
+    j.model = FakeModel(verdict(kind="service", model_match="family", confidence=0.75))
+    st.candidates["c1"].path = _family_pdf(make_pdf)
+    with pytest.raises(JudgeRejected):
+        j.check(answer())
+    assert st.fallback[1].model_match == "family"
+
+
+def test_owner_exact_does_not_replace_family_service(setup, make_pdf):
+    j, _, st = setup(verdict(kind="service", model_match="family", confidence=0.75),
+                     pdf=_family_pdf(make_pdf))
+    with pytest.raises(JudgeRejected):
+        j.check(answer())
+    first = st.fallback
+    j.model = FakeModel(verdict(kind="owner", confidence=0.99))
+    st.candidates["c1"].path = make_pdf([LONG, "Model T-49 here. " + LONG, LONG, LONG, LONG], name="o.pdf")
+    with pytest.raises(JudgeRejected):
+        j.check(answer())
+    assert st.fallback is first
+
+
 @pytest.mark.parametrize("bad", [{"is_manual": "false"}, {"confidence": float("nan")}, {"confidence": 1.5}])
 def test_strict_validation(setup, bad):
     j, _, _ = setup(verdict(**bad))

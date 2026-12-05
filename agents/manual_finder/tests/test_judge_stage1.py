@@ -65,3 +65,38 @@ def test_stage1_unparseable(tmp_path):
 )
 def test_model_boundaries(text, model, expected):
     assert _model_in_text(model, text) is expected
+
+
+def test_stage1_family_series_mention(make_pdf):
+    p = make_pdf([
+        "Technical Service Manual (All Models). " + LONG, LONG,
+        "T-Series cabinets. " + LONG, LONG, LONG,
+    ])
+    r = stage1(p, "T-49")
+    assert r.ok and r.family_found and not r.model_found and r.has_text
+    assert r.reason == "model family found in text"
+
+
+@pytest.mark.parametrize("series", ["TS-Series", "ST-Series", "XT-Series"])
+def test_stage1_other_series_not_family(make_pdf, series):
+    p = make_pdf([LONG, f"{series} cabinets. " + LONG, LONG, LONG, LONG])
+    r = stage1(p, "T-49")
+    assert not r.ok and not r.family_found
+
+
+def test_stage1_all_models_alone_triggers_family(make_pdf):
+    p = make_pdf(["Technical Service Manual (All Models). " + LONG, LONG, LONG, LONG])
+    assert stage1(p, "IYT0500A").family_found
+
+
+def test_stage1_no_alpha_prefix_has_no_family_route(make_pdf):
+    p = make_pdf(["Technical Service Manual (All Models). " + LONG, LONG,
+                  "5678-Series units. " + LONG, LONG])
+    r = stage1(p, "1234")
+    assert not r.ok and not r.family_found
+
+
+def test_stage1_exact_wins_over_family(make_pdf):
+    p = make_pdf([LONG, "T-49 and T-Series. " + LONG, LONG, LONG])
+    r = stage1(p, "T-49")
+    assert r.ok and r.model_found and not r.family_found

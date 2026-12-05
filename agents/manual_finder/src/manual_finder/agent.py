@@ -138,7 +138,7 @@ def _find_manual(
         if state.fallback is not None:
             cand, v = state.fallback
             return ManualResult(
-                outcome="accepted", kind="owner", path=str(cand.path),
+                outcome="accepted", kind=v.kind, path=str(cand.path),
                 source_url=cand.url, judge=asdict(v), **common,
             )
         nothing_worked = agent_failed  # accepted/fallback were handled above
