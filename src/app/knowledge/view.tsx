@@ -21,12 +21,42 @@ const TABS: ["" | DocKind, string][] = [
 ];
 
 export default function KnowledgePage() {
-  const { docs, addDoc, removeDoc, company } = useStore();
+  const { docs, uploadDoc, openDoc, removeDoc } = useStore();
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<"" | DocKind>("");
   const [uploadKind, setUploadKind] = useState<DocKind>("manual");
   const [uploadCategory, setUploadCategory] = useState(CATEGORIES[0]);
   const input = useRef<HTMLInputElement>(null);
+  /** What the upload in progress is doing, or how the last one ended. */
+  const [status, setStatus] = useState<{ busy: boolean; text: string } | null>(null);
+
+  async function addFiles(files: File[]) {
+    const notes: string[] = [];
+    for (const [i, f] of files.entries()) {
+      const label = files.length > 1 ? `${f.name} (${i + 1} of ${files.length})` : f.name;
+      setStatus({ busy: true, text: `Uploading ${label}…` });
+      const added = await uploadDoc(
+        f,
+        { title: f.name.replace(/\.[^.]+$/, ""), kind: uploadKind, category: uploadCategory },
+        (fraction) =>
+          setStatus({
+            busy: true,
+            text:
+              fraction < 1
+                ? `Uploading ${label}… ${Math.round(fraction * 100)}%`
+                : `Reading ${label}…`,
+          }),
+      );
+      if (!added) notes.push(`${f.name}: not added.`);
+      else if (added.readable === 0)
+        notes.push(`${f.name}: stored, but it has no text the agent can read.`);
+      else
+        notes.push(
+          `${f.name}: ${added.readable} of ${added.pages} page${added.pages === 1 ? "" : "s"} readable by the agent.`,
+        );
+    }
+    setStatus({ busy: false, text: notes.join(" ") });
+  }
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -74,7 +104,11 @@ export default function KnowledgePage() {
             ))}
           </select>
         </label>
-        <button onClick={() => input.current?.click()} className={primaryButton}>
+        <button
+          onClick={() => input.current?.click()}
+          disabled={status?.busy}
+          className={`${primaryButton} disabled:opacity-50`}
+        >
           <Upload size={15} />
           Add documents
         </button>
@@ -85,16 +119,16 @@ export default function KnowledgePage() {
           hidden
           accept=".pdf,.doc,.docx,.txt,.md,image/*"
           onChange={(e) => {
-            for (const f of Array.from(e.target.files ?? []))
-              addDoc({
-                title: f.name.replace(/\.[^.]+$/, ""),
-                kind: uploadKind,
-                category: uploadCategory,
-                source: company.owner,
-              });
+            const files = Array.from(e.target.files ?? []);
             e.target.value = "";
+            if (files.length) void addFiles(files);
           }}
         />
+        {status && (
+          <p role="status" className="basis-full text-xs text-zinc-500">
+            {status.text}
+          </p>
+        )}
       </section>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -148,6 +182,20 @@ export default function KnowledgePage() {
                       <Icon size={15} className="shrink-0 text-zinc-400" />
                       {d.title}
                     </div>
+                    {d.fileName && (
+                      <p className="mt-1 pl-[23px] text-xs text-zinc-500">
+                        <button
+                          onClick={() => openDoc(d.id)}
+                          className="font-medium text-zinc-700 underline-offset-2 hover:underline"
+                        >
+                          Open file
+                        </button>
+                        {" · "}
+                        {d.pageCount
+                          ? `${d.pageCount} page${d.pageCount === 1 ? "" : "s"}, searchable`
+                          : "text not readable"}
+                      </p>
+                    )}
                     {d.content && (
                       <p className="mt-1 line-clamp-2 max-w-xl pl-[23px] text-xs text-zinc-500">
                         {d.content}

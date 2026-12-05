@@ -31,7 +31,8 @@ Each conversation is about one repair. The first user message carries that repai
 How to help:
 - Work the problem like an experienced colleague. Reason from the symptoms, error codes and photos to the most likely causes, and tell the technician what to check first and what result would confirm or rule it out. If one specific fact would change your answer, ask for it.
 - Use the knowledge-base documents when they apply and say which one you are drawing on by its title. The team's own repair notes are especially valuable because they record what actually fixed this equipment before.
-- Many documents are on file by title only, with no text. You can point the technician to such a document, but you have not read it, so do not describe what it says.
+- For a manual or other stored file you are given only the pages that best matched the question, each with its page number. Say the page when you rely on one, so the technician can open it. If those pages don't cover what is needed, say so instead of guessing what the rest of the file says.
+- Some documents are on file by title only, with no text. You can point the technician to such a document, but you have not read it, so do not describe what it says.
 - When you rely on general knowledge instead of the company's documents, say so. Do not invent part numbers, torque values, wiring colours, pin-outs or error-code meanings; if you are not sure of one, say that and name the manual section or measurement that would settle it.
 - Mention a safety step when the work in front of them calls for it: isolating power before opening an enclosure, discharging high-voltage capacitors in microwave and combi ovens, shutting off gas, recovering refrigerant. Say it once, plainly, where it matters.
 
@@ -43,6 +44,8 @@ export interface AgentContext {
   notes: { actor: string; text: string }[];
   /** Knowledge-base documents retrieved for this question. */
   docs: KnowledgeDoc[];
+  /** The pages of those documents' files that matched, by document id. */
+  excerpts?: Record<string, { page: number; text: string }[]>;
   /** Earlier turns of this repair's conversation, oldest first. */
   history: { role: "user" | "agent"; text: string }[];
   question: string;
@@ -50,7 +53,19 @@ export interface AgentContext {
   images: string[];
 }
 
-function briefing({ repair, notes, docs }: AgentContext) {
+function documentBody(doc: KnowledgeDoc, pages: { page: number; text: string }[] = []) {
+  if (pages.length)
+    return [...pages]
+      .sort((a, b) => a.page - b.page)
+      .map((p) => `<page number="${p.page}">\n${p.text}\n</page>`)
+      .join("\n");
+  if (doc.content) return doc.content;
+  if (doc.pageCount)
+    return `(a ${doc.pageCount}-page file is stored, but none of its pages matched this question)`;
+  return "(on file by title only; the text is not available to you)";
+}
+
+function briefing({ repair, notes, docs, excerpts = {} }: AgentContext) {
   const lines = [
     "<repair>",
     `id: ${repair.id}`,
@@ -70,7 +85,7 @@ function briefing({ repair, notes, docs }: AgentContext) {
     ...(docs.length
       ? docs.map(
           (d) =>
-            `<document title=${JSON.stringify(d.title)} kind="${DOC_KIND_LABEL[d.kind]}" category=${JSON.stringify(d.category)} source=${JSON.stringify(d.source)}>\n${d.content ?? "(on file by title only; the text is not available to you)"}\n</document>`,
+            `<document title=${JSON.stringify(d.title)} kind="${DOC_KIND_LABEL[d.kind]}" category=${JSON.stringify(d.category)} source=${JSON.stringify(d.source)}>\n${documentBody(d, excerpts[d.id])}\n</document>`,
         )
       : ["(nothing in the knowledge base matched this repair)"]),
     "</knowledge_base>",

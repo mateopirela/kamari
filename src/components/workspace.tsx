@@ -502,6 +502,7 @@ function AgentChat({
 }
 
 function DocCard({ doc }: { doc: KnowledgeDoc }) {
+  const { openDoc } = useStore();
   const Icon = KIND_ICON[doc.kind];
   return (
     <li className="rounded-lg border border-zinc-200 bg-white p-3">
@@ -516,6 +517,13 @@ function DocCard({ doc }: { doc: KnowledgeDoc }) {
             <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-zinc-700">
               {doc.content}
             </p>
+          ) : doc.fileName ? (
+            <button
+              onClick={() => openDoc(doc.id)}
+              className="mt-2 text-xs font-medium text-zinc-700 underline-offset-2 hover:underline"
+            >
+              Open file{doc.pageCount ? ` (${doc.pageCount} pages)` : ""}
+            </button>
           ) : (
             <p className="mt-2 text-xs text-zinc-400">
               Only the title is on file; the document itself isn&apos;t stored

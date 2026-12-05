@@ -78,6 +78,17 @@ interface Store extends Data {
   /** Resolves true when the technician was saved. */
   addTechnician: (tech: NewTechnician) => Promise<boolean>;
   addDoc: (doc: Omit<KnowledgeDoc, "id" | "addedAt">) => void;
+  /**
+   * Stores a file in the knowledge base and reads its text. Resolves with how
+   * many pages it has and how many had text, or null when it couldn't be added.
+   */
+  uploadDoc: (
+    file: File,
+    doc: Pick<KnowledgeDoc, "title" | "kind" | "category">,
+    onProgress?: (fraction: number) => void,
+  ) => Promise<{ pages: number; readable: number } | null>;
+  /** Opens a document's stored file in a new tab. */
+  openDoc: (id: string) => void;
   removeDoc: (id: string) => void;
   addMessage: (repairId: string, message: Omit<ChatMessage, "id">, by?: string) => void;
   setCompany: (patch: Partial<Company>) => void;
@@ -200,6 +211,8 @@ const toDoc = (r: Row): KnowledgeDoc => ({
   source: r.source,
   addedAt: r.added_at,
   ...(r.content ? { content: r.content } : {}),
+  ...(r.s3_key ? { fileName: r.file_name ?? "document" } : {}),
+  ...(r.page_count != null ? { pageCount: r.page_count } : {}),
 });
 
 const REPAIR_COLUMNS: Partial<Record<keyof Repair, string>> = {
@@ -222,6 +235,10 @@ function repairColumns(patch: Partial<Repair>): Row {
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 class SaveError extends Error {}
+
+/** Keep in step with MAX_DOC_BYTES and PART_BYTES in docs-server.ts. */
+const MAX_DOC_BYTES = 40 * 1024 * 1024;
+const DOC_PART_BYTES = 4 * 1024 * 1024;
 
 /** Unwraps a Data API result, turning its error into a thrown SaveError. */
 function ok<T>(result: { data: T; error: { message: string } | null }, what: string): T {
@@ -570,9 +587,71 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           );
         }),
 
+      uploadDoc: async (
+        file: File,
+        doc: Pick<KnowledgeDoc, "title" | "kind" | "category">,
+        onProgress?: (fraction: number) => void,
+      ) => {
+        let result: { pages: number; readable: number } | null = null;
+        await save(async () => {
+          if (file.size > MAX_DOC_BYTES)
+            throw new SaveError(`"${file.name}" is over 40 MB, too large to add.`);
+          const failed = async (res: Response) => {
+            const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+            return new SaveError(body.error?.message ?? `Couldn't add "${file.name}".`);
+          };
+          // In pieces: one request can carry at most 6 MB.
+          const upload = crypto.randomUUID();
+          const parts = Math.max(1, Math.ceil(file.size / DOC_PART_BYTES));
+          for (let i = 0; i < parts; i++) {
+            const res = await fetch(`/api/docs/uploads?upload=${upload}&part=${i + 1}`, {
+              method: "PUT",
+              headers: { ...(await authHeader()), "content-type": "application/octet-stream" },
+              body: file.slice(i * DOC_PART_BYTES, (i + 1) * DOC_PART_BYTES),
+            });
+            if (!res.ok) throw await failed(res);
+            onProgress?.((i + 1) / (parts + 1));
+          }
+          const res = await fetch("/api/docs", {
+            method: "POST",
+            headers: { ...(await authHeader()), "content-type": "application/json" },
+            body: JSON.stringify({ upload, fileName: file.name, contentType: file.type, ...doc }),
+          });
+          if (!res.ok) throw await failed(res);
+          result = (await res.json()) as { pages: number; readable: number };
+          onProgress?.(1);
+        });
+        return result;
+      },
+
+      openDoc: (id: string) => {
+        // Opened before the link is known, so the browser doesn't block the tab.
+        const tab = window.open("", "_blank");
+        void (async () => {
+          const res = await fetch("/api/docs/url", {
+            method: "POST",
+            headers: { ...(await authHeader()), "content-type": "application/json" },
+            body: JSON.stringify({ id }),
+          }).catch(() => null);
+          const url = res?.ok ? ((await res.json()) as { url?: string }).url : undefined;
+          if (url && tab) tab.location.href = url;
+          else {
+            tab?.close();
+            setError("Couldn't open that document. Try again.");
+          }
+        })();
+      },
+
+      // Through the server, which also removes the stored file.
       removeDoc: (id: string) =>
         save(async () => {
-          ok(await backend().from("docs").delete().eq("id", id), "remove the document");
+          const res = await fetch(`/api/docs?id=${id}`, {
+            method: "DELETE",
+            headers: await authHeader(),
+          });
+          if (res.status === 403) throw new SaveError("Only the owner can remove documents.");
+          if (!res.ok)
+            throw new SaveError("Couldn't remove the document. Check your connection and try again.");
         }),
 
       addMessage: (repairId: string, message: Omit<ChatMessage, "id">) =>

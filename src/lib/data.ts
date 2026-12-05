@@ -251,6 +251,10 @@ export interface KnowledgeDoc {
   addedAt: string; // YYYY-MM-DD
   /** Text of the document, when we have it (repair notes written in the app). */
   content?: string;
+  /** Name of the stored file, when the document was uploaded with one. */
+  fileName?: string;
+  /** Pages read from the file; undefined when its text could not be read. */
+  pageCount?: number;
 }
 
 export const DOC_KIND_LABEL: Record<DocKind, string> = {

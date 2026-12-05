@@ -9,6 +9,9 @@ const fail = (status: number, code: string, message: string) =>
 
 const MAX_IMAGES = 4;
 const MAX_HISTORY = 30;
+/** Pages of stored files given to the agent per question, and how much of each. */
+const MAX_PAGES = 6;
+const MAX_PAGE_CHARS = 6000;
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- untyped Data API rows */
 type Row = Record<string, any>;
@@ -69,8 +72,26 @@ export async function POST(request: Request) {
     source: d.source,
     addedAt: d.added_at,
     ...(d.content ? { content: d.content } : {}),
+    ...(d.s3_key ? { fileName: d.file_name ?? "document" } : {}),
+    ...(d.page_count != null ? { pageCount: d.page_count } : {}),
   }));
-  const found = searchKnowledge(docs, repair, question, 5);
+  const byTitle = searchKnowledge(docs, repair, question, 5);
+
+  // What the stored files actually say: the pages that best match the
+  // equipment, the reported issue and this question.
+  const pagesRes = await db.rpc("search_doc_pages", {
+    question: `${repair.device} ${repair.issue} ${question}`.slice(0, 2000),
+    equipment_category: repair.category,
+    max_results: MAX_PAGES,
+  });
+  if (pagesRes.error) console.error("Document page search failed", pagesRes.error);
+  const excerpts: Record<string, { page: number; text: string }[]> = {};
+  for (const p of (pagesRes.data as Row[] | null) ?? [])
+    (excerpts[p.doc_id] ??= []).push({ page: p.page, text: String(p.content).slice(0, MAX_PAGE_CHARS) });
+  const found = [
+    ...docs.filter((d) => excerpts[d.id]),
+    ...byTitle.filter((d) => !excerpts[d.id]),
+  ];
 
   // The browser saves the technician's message before calling, so the newest
   // user turn in the table is this one: leave it out of the history.
@@ -86,6 +107,7 @@ export async function POST(request: Request) {
     repair,
     notes: (notesRes.data as Row[]).map((n) => ({ actor: n.actor, text: n.text })),
     docs: found,
+    excerpts,
     history: turns.slice(-MAX_HISTORY).map((m) => ({ role: m.role, text: m.text })),
     question,
     images,
