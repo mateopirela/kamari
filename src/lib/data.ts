@@ -5,6 +5,8 @@ export type ColumnKey = "unassigned" | Status;
 export interface Technician {
   id: string;
   name: string;
+  /** Where their invite goes, and the Google account they will sign in with. */
+  email?: string;
   role: string;
   specialties: string[];
   availability: "available" | "busy" | "off";

@@ -4,14 +4,24 @@ import {
   ArrowLeft,
   BookOpen,
   Bot,
+  CalendarDays,
   FileText,
+  Images,
+  MessageSquare,
+  Mic,
   NotebookPen,
   Paperclip,
   Search,
   SendHorizontal,
+  Square,
+  Video,
+  Volume2,
+  VolumeX,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { askAgent, searchKnowledge } from "@/lib/agent";
 import {
@@ -23,8 +33,10 @@ import {
   type Repair,
   type Status,
 } from "@/lib/data";
+import { canSpeak, speak, stopSpeaking, useDictation } from "@/lib/speech";
 import { useStore } from "@/lib/store";
 import { NoteComposer, Timeline, totalMinutes } from "./activity";
+import { LiveCamera } from "./live-camera";
 import {
   Avatar,
   ImageDropzone,
@@ -46,7 +58,7 @@ const KIND_ICON = {
   repair_note: NotebookPen,
 };
 
-type Tab = "agent" | "knowledge" | "log";
+type Tab = "agent" | "camera" | "log" | "knowledge";
 
 function AgentChat({
   repair,
@@ -63,8 +75,14 @@ function AgentChat({
   const [draft, setDraft] = useState("");
   const [attached, setAttached] = useState<string[]>([]);
   const [thinking, setThinking] = useState(false);
+  // Replies to spoken questions are read back, unless the technician mutes them.
+  const [readAloud, setReadAloud] = useState(
+    () => localStorage.getItem("kamari:read-aloud") !== "off",
+  );
   const end = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => stopSpeaking, []);
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
@@ -75,7 +93,7 @@ function AgentChat({
     if (urls.length) setAttached((a) => [...a, ...urls]);
   };
 
-  const send = async (text: string, images: string[] = []) => {
+  const send = async (text: string, images: string[] = [], spoken = false) => {
     const question = text.trim();
     if ((!question && images.length === 0) || thinking) return;
     setDraft("");
@@ -102,6 +120,7 @@ function AgentChat({
         text: reply.text,
         sources: reply.sources,
       });
+      if (spoken && readAloud) speak(reply.text);
     } catch {
       addMessage(repair.id, {
         role: "agent",
@@ -112,6 +131,9 @@ function AgentChat({
     }
   };
 
+  // Speaking sends the message as soon as the technician pauses.
+  const dictation = useDictation((text) => send(text, attached, true));
+
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
@@ -121,8 +143,9 @@ function AgentChat({
               <Bot size={20} />
             </span>
             <p className="max-w-xs text-sm text-zinc-500">
-              Ask about this job or send a photo of what you&apos;re seeing:
-              symptoms, error codes, schematics, parts.
+              {dictation.supported
+                ? "Tap the microphone and say what you're seeing, or send a photo."
+                : "Ask about this job or send a photo of what you're seeing."}
             </p>
             <div className="flex flex-wrap justify-center gap-2">
               {SUGGESTIONS.map((s) => (
@@ -246,7 +269,8 @@ function AgentChat({
             }}
           />
           <input
-            value={draft}
+            value={dictation.listening ? dictation.interim : draft}
+            readOnly={dictation.listening}
             onChange={(e) => setDraft(e.target.value)}
             onPaste={(e) => {
               if (e.clipboardData.files.length) {
@@ -254,10 +278,42 @@ function AgentChat({
                 attach(e.clipboardData.files);
               }
             }}
-            placeholder={`Ask about ${repair.id}…`}
+            placeholder={dictation.busyLabel ?? `Ask about ${repair.id}…`}
             aria-label="Message the repair agent"
-            className={field}
+            className={`${field} min-w-0`}
           />
+          {canSpeak() && dictation.supported && (
+            <button
+              type="button"
+              onClick={() => {
+                const next = !readAloud;
+                setReadAloud(next);
+                localStorage.setItem("kamari:read-aloud", next ? "on" : "off");
+                if (!next) stopSpeaking();
+              }}
+              aria-pressed={readAloud}
+              aria-label="Read replies aloud"
+              title={readAloud ? "Replies are read aloud" : "Replies are silent"}
+              className="rounded-md border border-zinc-200 px-2.5 text-zinc-600 hover:bg-zinc-50"
+            >
+              {readAloud ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
+          )}
+          {dictation.supported && (
+            <button
+              type="button"
+              onClick={dictation.listening ? dictation.stop : dictation.start}
+              disabled={thinking || dictation.transcribing}
+              aria-label={dictation.listening ? "Stop listening" : "Speak to the agent"}
+              className={`flex size-10 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40 ${
+                dictation.listening
+                  ? "animate-pulse bg-red-600"
+                  : "bg-orange-600 hover:bg-orange-500"
+              }`}
+            >
+              {dictation.listening ? <Square size={15} /> : <Mic size={18} />}
+            </button>
+          )}
           <button
             type="submit"
             disabled={(!draft.trim() && attached.length === 0) || thinking}
@@ -267,6 +323,11 @@ function AgentChat({
             <SendHorizontal size={16} />
           </button>
         </div>
+        {dictation.error && (
+          <p role="alert" className="mt-2 text-xs text-red-600">
+            {dictation.error}
+          </p>
+        )}
       </form>
     </section>
   );
@@ -359,6 +420,63 @@ function KnowledgePanel({
   );
 }
 
+function RepairTile({ repair, onOpen }: { repair: Repair; onOpen: () => void }) {
+  const due = dueInfo(repair.dueDate);
+  const done = repair.status === "done";
+  return (
+    <button
+      onClick={onOpen}
+      className={`flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white text-left transition hover:border-zinc-300 hover:shadow-sm ${
+        done ? "opacity-60" : ""
+      }`}
+    >
+      {repair.images[0] ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={repair.images[0]} alt="" className="h-28 w-full object-cover" />
+      ) : (
+        <div className="flex h-28 w-full items-center justify-center bg-zinc-100 text-zinc-300">
+          <Images size={28} />
+        </div>
+      )}
+      <div className="flex flex-1 flex-col p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-mono text-[11px] text-zinc-400">{repair.id}</span>
+          <PriorityBadge priority={repair.priority} />
+        </div>
+        <h2 className="mt-1.5 text-[15px] font-semibold leading-snug">
+          {repair.device}
+        </h2>
+        <p className="mt-0.5 text-xs text-zinc-500">{repair.customer}</p>
+        <p className="mt-2 line-clamp-2 flex-1 text-sm leading-relaxed text-zinc-600">
+          {repair.issue}
+        </p>
+        <div className="mt-3 flex items-center justify-between gap-2 border-t border-zinc-100 pt-2.5 text-xs">
+          <span className="font-medium text-zinc-700">
+            {STATUS_LABEL[repair.status]}
+          </span>
+          {!done && (
+            <span
+              className={`inline-flex items-center gap-1 ${
+                due.overdue ? "font-medium text-red-600" : "text-zinc-500"
+              }`}
+            >
+              <CalendarDays size={12} />
+              {due.text}
+            </span>
+          )}
+        </div>
+      </div>
+    </button>
+  );
+}
+
+const TABS: [Tab, string, LucideIcon][] = [
+  ["agent", "Talk", MessageSquare],
+  ["camera", "Camera", Video],
+  ["log", "Notes", NotebookPen],
+  ["knowledge", "Manuals", BookOpen],
+];
+
 export function Workspace({
   techId,
   mode,
@@ -367,9 +485,10 @@ export function Workspace({
   /** "owner": the owner looking in. "technician": the technician's own view. */
   mode: "owner" | "technician";
 }) {
-  const { technicians, repairs, events, update, addNote, addDoc, agentRepairId } =
-    useStore();
-  const [picked, setPicked] = useState<string | null>(agentRepairId);
+  const { technicians, repairs, events, update, addNote, addDoc } = useStore();
+  const router = useRouter();
+  const pathname = usePathname();
+  const repairId = useSearchParams().get("repair");
   const [tab, setTab] = useState<Tab>("agent");
   const [kbQuery, setKbQuery] = useState("");
 
@@ -385,223 +504,248 @@ export function Workspace({
       </p>
     );
 
-  const mine = repairs
-    .filter((r) => r.technicianId === tech.id)
-    .sort((a, b) => Number(a.status === "done") - Number(b.status === "done"));
-  const selected = mine.find((r) => r.id === picked) ?? mine[0];
-  const history = selected
-    ? events.filter((e) => e.repairId === selected.id)
-    : [];
-  const logged = totalMinutes(history);
-  const active = mine.filter((r) => r.status !== "done").length;
+  const mine = repairs.filter((r) => r.technicianId === tech.id);
+  const active = mine.filter((r) => r.status !== "done");
+  const done = mine.filter((r) => r.status === "done");
+  const selected = mine.find((r) => r.id === repairId);
 
-  const tabs: [Tab, string][] = [
-    ["agent", "Agent"],
-    ["knowledge", "Knowledge"],
-    ["log", `Work log (${history.length})`],
-  ];
+  // The open repair lives in the URL, so the phone's back button returns to the grid.
+  const open = (id: string) => {
+    setTab("agent");
+    setKbQuery("");
+    router.push(`${pathname}?repair=${encodeURIComponent(id)}`);
+  };
+
+  /* ---------------------------------------------------------------- */
+  /* Home: every repair assigned to this technician                    */
+  /* ---------------------------------------------------------------- */
+  if (!selected)
+    return (
+      <>
+        <header className="flex items-center gap-3">
+          {mode === "owner" && (
+            <Link
+              href={back}
+              aria-label="Back to technicians"
+              className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100"
+            >
+              <ArrowLeft size={18} />
+            </Link>
+          )}
+          <Avatar tech={tech} size={36} />
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight">
+              {mode === "owner" ? `${tech.name}'s repairs` : "My repairs"}
+            </h1>
+            <p className="text-sm text-zinc-500">
+              {mode === "owner" ? tech.role : tech.name} · {active.length} active
+            </p>
+          </div>
+        </header>
+
+        {mine.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-zinc-300 p-8 text-center text-sm text-zinc-400">
+            {mode === "owner"
+              ? `Nothing is assigned to ${tech.name} yet.`
+              : "No repairs assigned to you yet."}
+          </div>
+        ) : (
+          <>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {active.map((r) => (
+                <RepairTile key={r.id} repair={r} onOpen={() => open(r.id)} />
+              ))}
+            </div>
+            {done.length > 0 && (
+              <section>
+                <h2 className="mb-2 text-xs font-medium text-zinc-500">
+                  Done ({done.length})
+                </h2>
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  {done.map((r) => (
+                    <RepairTile key={r.id} repair={r} onOpen={() => open(r.id)} />
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </>
+    );
+
+  /* ---------------------------------------------------------------- */
+  /* One repair: talk to the agent, show it on camera, log the work    */
+  /* ---------------------------------------------------------------- */
+  const history = events.filter((e) => e.repairId === selected.id);
+  const logged = totalMinutes(history);
+  // On wide screens the camera sits beside the conversation, so it has no tab.
+  const panel = tab === "camera" ? "hidden lg:flex" : "flex";
 
   return (
     <>
-      <header className="flex items-center gap-3">
-        <Link
-          href={back}
-          aria-label={mode === "owner" ? "Back to technicians" : "Switch technician"}
-          className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100"
+      <header className="flex items-start gap-2">
+        <button
+          onClick={() => router.push(pathname)}
+          aria-label="Back to repairs"
+          className="mt-0.5 rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100"
         >
           <ArrowLeft size={18} />
-        </Link>
-        <Avatar tech={tech} size={36} />
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            {mode === "owner" ? `${tech.name}'s workspace` : "My repairs"}
-          </h1>
+        </button>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold leading-snug tracking-tight">
+              {selected.device}
+            </h1>
+            <PriorityBadge priority={selected.priority} />
+          </div>
           <p className="text-sm text-zinc-500">
-            {mode === "owner" ? tech.role : tech.name} · {active} active repair
-            {active === 1 ? "" : "s"}
+            {selected.id} · {selected.customer} · {selected.category}
           </p>
         </div>
+        <select
+          aria-label="Status"
+          className={fieldBase}
+          value={selected.status}
+          onChange={(e) =>
+            update(selected.id, { status: e.target.value as Status }, tech.name)
+          }
+        >
+          {Object.entries(STATUS_LABEL).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
       </header>
 
-      <div className="flex min-h-[28rem] flex-1 flex-col gap-4 lg:flex-row">
-        <aside className="flex max-h-64 shrink-0 flex-col rounded-xl border border-zinc-200 bg-white lg:max-h-none lg:w-72">
-          <h2 className="border-b border-zinc-100 px-4 py-3 text-sm font-medium">
-            Assigned repairs
+      <section className="rounded-xl border border-zinc-200 bg-white px-4 py-3">
+        <p className="text-sm leading-relaxed text-zinc-700">{selected.issue}</p>
+        <div className="mt-3 flex gap-2 overflow-x-auto">
+          {selected.images.map((src, i) => (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              key={i}
+              src={src}
+              alt={`Photo ${i + 1}`}
+              className="size-16 shrink-0 rounded-lg object-cover"
+            />
+          ))}
+          <div className="size-16 shrink-0">
+            <ImageDropzone
+              compact
+              onImages={(urls) =>
+                update(
+                  selected.id,
+                  { images: [...selected.images, ...urls] },
+                  tech.name,
+                )
+              }
+            />
+          </div>
+        </div>
+      </section>
+
+      <div className="flex min-h-[30rem] flex-1 flex-col gap-4 lg:flex-row">
+        <div
+          className={`${panel} min-h-[30rem] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 lg:min-h-0`}
+        >
+          <Tabs tab={tab} onTab={setTab} logged={logged} className="hidden lg:flex" wide />
+          <Tabs tab={tab} onTab={setTab} logged={logged} className="flex lg:hidden" />
+          {(tab === "agent" || tab === "camera") && (
+            <AgentChat
+              key={selected.id}
+              repair={selected}
+              actor={tech.name}
+              onOpenSource={(doc) => {
+                setKbQuery(doc.title);
+                setTab("knowledge");
+              }}
+            />
+          )}
+          {tab === "knowledge" && (
+            <KnowledgePanel repair={selected} query={kbQuery} onQuery={setKbQuery} />
+          )}
+          {tab === "log" && (
+            <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+              <div className="rounded-lg border border-zinc-200 bg-white p-3">
+                <NoteComposer
+                  key={selected.id}
+                  offerKnowledgeBase
+                  onAdd={(text, minutes, saveToKb) => {
+                    addNote(selected.id, text, minutes, tech.name);
+                    if (saveToKb)
+                      addDoc({
+                        title: `${selected.device}: ${text.length > 60 ? `${text.slice(0, 60)}…` : text}`,
+                        kind: "repair_note",
+                        category: selected.category,
+                        source: tech.name,
+                        content: text,
+                      });
+                  }}
+                />
+              </div>
+              <Timeline events={history} />
+            </section>
+          )}
+        </div>
+
+        {/* One camera instance: a tab on phones, a side panel on wide screens. */}
+        <div
+          className={`${tab === "camera" ? "flex" : "hidden lg:flex"} min-h-[30rem] min-w-0 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50 lg:min-h-0 lg:w-[26rem] lg:shrink-0`}
+        >
+          <Tabs tab={tab} onTab={setTab} logged={logged} className="flex lg:hidden" />
+          <h2 className="hidden items-center gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium lg:flex">
+            <Video size={15} className="text-zinc-400" />
+            Camera
           </h2>
-          <ul className="flex-1 space-y-1 overflow-y-auto p-2">
-            {mine.map((r) => {
-              const due = dueInfo(r.dueDate);
-              const done = r.status === "done";
-              return (
-                <li key={r.id}>
-                  <button
-                    onClick={() => {
-                      setPicked(r.id);
-                      setKbQuery("");
-                    }}
-                    aria-pressed={selected?.id === r.id}
-                    className={`w-full rounded-lg border p-3 text-left transition ${
-                      selected?.id === r.id
-                        ? "border-zinc-900 bg-zinc-50"
-                        : "border-transparent hover:bg-zinc-50"
-                    } ${done ? "opacity-60" : ""}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] text-zinc-400">
-                        {r.id}
-                      </span>
-                      <PriorityBadge priority={r.priority} />
-                    </div>
-                    <p className="mt-1 text-sm font-medium leading-snug">
-                      {r.device}
-                    </p>
-                    <p className="mt-0.5 text-xs text-zinc-500">
-                      {STATUS_LABEL[r.status]}
-                      {!done && (
-                        <span className={due.overdue ? "text-red-600" : ""}>
-                          {" · "}
-                          {due.text}
-                        </span>
-                      )}
-                    </p>
-                  </button>
-                </li>
-              );
-            })}
-            {mine.length === 0 && (
-              <li className="px-2 py-8 text-center text-xs text-zinc-400">
-                Nothing assigned yet.
-              </li>
-            )}
-          </ul>
-        </aside>
-
-        {selected ? (
-          <div className="flex min-h-[32rem] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50">
-            <div className="border-b border-zinc-200 bg-white px-4 py-4 sm:px-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="text-base font-semibold">{selected.device}</h2>
-                  <p className="text-sm text-zinc-500">
-                    {selected.id} · {selected.customer} · {selected.category}
-                  </p>
-                </div>
-                <select
-                  aria-label="Status"
-                  className={fieldBase}
-                  value={selected.status}
-                  onChange={(e) =>
-                    update(
-                      selected.id,
-                      { status: e.target.value as Status },
-                      tech.name,
-                    )
-                  }
-                >
-                  {Object.entries(STATUS_LABEL).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <p className="mt-2 text-sm leading-relaxed text-zinc-700">
-                {selected.issue}
-              </p>
-              <div className="mt-3 flex gap-2 overflow-x-auto">
-                {selected.images.map((src, i) => (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    key={i}
-                    src={src}
-                    alt={`Photo ${i + 1}`}
-                    className="size-16 shrink-0 rounded-lg object-cover"
-                  />
-                ))}
-                <div className="size-16 shrink-0">
-                  <ImageDropzone
-                    compact
-                    onImages={(urls) =>
-                      update(
-                        selected.id,
-                        { images: [...selected.images, ...urls] },
-                        tech.name,
-                      )
-                    }
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 overflow-x-auto border-b border-zinc-200 bg-white px-3 py-1.5">
-              {tabs.map(([key, label]) => (
-                <button
-                  key={key}
-                  onClick={() => setTab(key)}
-                  aria-pressed={tab === key}
-                  className={`shrink-0 rounded px-2.5 py-1 text-xs font-medium ${
-                    tab === key ? "bg-zinc-900 text-white" : "text-zinc-500"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-              {logged > 0 && (
-                <span className="ml-auto shrink-0 pl-2 text-xs text-zinc-500">
-                  {formatMinutes(logged)} logged
-                </span>
-              )}
-            </div>
-
-            {tab === "agent" && (
-              <AgentChat
-                key={selected.id}
-                repair={selected}
-                actor={tech.name}
-                onOpenSource={(doc) => {
-                  setKbQuery(doc.title);
-                  setTab("knowledge");
-                }}
-              />
-            )}
-            {tab === "knowledge" && (
-              <KnowledgePanel
-                repair={selected}
-                query={kbQuery}
-                onQuery={setKbQuery}
-              />
-            )}
-            {tab === "log" && (
-              <section className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
-                <div className="rounded-lg border border-zinc-200 bg-white p-3">
-                  <NoteComposer
-                    key={selected.id}
-                    offerKnowledgeBase
-                    onAdd={(text, minutes, saveToKb) => {
-                      addNote(selected.id, text, minutes, tech.name);
-                      if (saveToKb)
-                        addDoc({
-                          title: `${selected.device}: ${text.length > 60 ? `${text.slice(0, 60)}…` : text}`,
-                          kind: "repair_note",
-                          category: selected.category,
-                          source: tech.name,
-                          content: text,
-                        });
-                    }}
-                  />
-                </div>
-                <Timeline events={history} />
-              </section>
-            )}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <LiveCamera key={selected.id} repair={selected} actor={tech.name} />
           </div>
-        ) : (
-          <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-400">
-            {mode === "owner"
-              ? `Assign a repair to ${tech.name} to start working with the agent.`
-              : "No repairs assigned to you yet."}
-          </div>
-        )}
+        </div>
       </div>
     </>
+  );
+}
+
+function Tabs({
+  tab,
+  onTab,
+  logged,
+  className,
+  wide = false,
+}: {
+  tab: Tab;
+  onTab: (t: Tab) => void;
+  logged: number;
+  className: string;
+  /** Wide screens show the camera beside the panel, so it gets no tab. */
+  wide?: boolean;
+}) {
+  const shown = wide ? TABS.filter(([key]) => key !== "camera") : TABS;
+  // With the camera always visible, "camera" falls back to the conversation.
+  const current = wide && tab === "camera" ? "agent" : tab;
+  return (
+    <div
+      className={`${className} shrink-0 items-center gap-1 overflow-x-auto border-b border-zinc-200 bg-white px-2 py-1.5`}
+    >
+      {shown.map(([key, label, Icon]) => (
+        <button
+          key={key}
+          onClick={() => onTab(key)}
+          aria-pressed={current === key}
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium ${
+            current === key ? "bg-zinc-900 text-white" : "text-zinc-500"
+          }`}
+        >
+          <Icon size={14} />
+          {label}
+        </button>
+      ))}
+      {logged > 0 && (
+        <span className="ml-auto shrink-0 pl-2 text-xs text-zinc-500">
+          {formatMinutes(logged)} logged
+        </span>
+      )}
+    </div>
   );
 }

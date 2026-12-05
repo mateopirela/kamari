@@ -4,6 +4,7 @@ import {
   BookOpen,
   ClipboardList,
   HardHat,
+  LogOut,
   LayoutDashboard,
   Settings,
   Users,
@@ -11,7 +12,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+import { AuthGate, useAuth } from "@/lib/auth";
 import { StoreProvider, useStore } from "@/lib/store";
 import { NewRepairDialog } from "./new-repair-dialog";
 import { RepairDrawer } from "./repair-drawer";
@@ -28,6 +30,15 @@ function Frame({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const s = useStore();
+  const { me, signOut } = useAuth();
+
+  // A technician only ever sees their own workspace.
+  const home = me.role === "technician" ? `/tech/${me.technicianId}` : null;
+  const misplaced = home !== null && pathname !== home;
+  useEffect(() => {
+    if (misplaced && home) router.replace(home);
+  }, [misplaced, home, router]);
+
   const openRepair = s.repairs.find((r) => r.id === s.openId);
   const initials = s.company.owner
     .split(" ")
@@ -35,6 +46,25 @@ function Frame({ children }: { children: ReactNode }) {
     .join("")
     .slice(0, 2)
     .toUpperCase();
+
+  const banner = s.error && (
+    <div
+      role="alert"
+      className="flex shrink-0 items-center gap-3 bg-red-600 px-4 py-2 text-sm text-white"
+    >
+      <span className="flex-1">{s.error}</span>
+      <button onClick={s.dismissError} className="underline underline-offset-2">
+        Dismiss
+      </button>
+    </div>
+  );
+
+  if (misplaced || s.loading)
+    return (
+      <div className="flex h-screen items-center justify-center bg-zinc-50 text-sm text-zinc-500">
+        Loading…
+      </div>
+    );
 
   // The technician's own view: no owner navigation, built for a phone.
   if (pathname === "/tech" || pathname.startsWith("/tech/"))
@@ -48,13 +78,24 @@ function Frame({ children }: { children: ReactNode }) {
           <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600">
             Technician
           </span>
-          <Link
-            href="/"
-            className="ml-auto text-xs text-zinc-500 underline-offset-2 hover:underline"
-          >
-            Owner view
-          </Link>
+          {me.role === "owner" ? (
+            <Link
+              href="/"
+              className="ml-auto text-xs text-zinc-500 underline-offset-2 hover:underline"
+            >
+              Owner view
+            </Link>
+          ) : (
+            <button
+              onClick={signOut}
+              className="ml-auto inline-flex items-center gap-1.5 text-xs text-zinc-500 hover:text-zinc-900"
+            >
+              <LogOut size={13} />
+              Sign out
+            </button>
+          )}
         </header>
+        {banner}
         <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-5">
           {children}
         </main>
@@ -127,16 +168,29 @@ function Frame({ children }: { children: ReactNode }) {
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-xs font-semibold text-white">
             {initials || "?"}
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{s.company.owner}</p>
-            <p className="truncate text-xs text-zinc-500">{s.company.name}</p>
+            <p className="truncate text-xs text-zinc-500" title={me.email}>
+              {me.email}
+            </p>
           </div>
+          <button
+            onClick={signOut}
+            aria-label="Sign out"
+            title="Sign out"
+            className="rounded-md p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+          >
+            <LogOut size={15} />
+          </button>
         </div>
       </nav>
 
-      <main className="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
-        {children}
-      </main>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {banner}
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-5">
+          {children}
+        </main>
+      </div>
 
       {openRepair && (
         <RepairDrawer
@@ -150,9 +204,10 @@ function Frame({ children }: { children: ReactNode }) {
           onOpenAgent={
             openRepair.technicianId
               ? () => {
-                  s.setAgentRepairId(openRepair.id);
                   s.setOpenId(null);
-                  router.push(`/technicians/${openRepair.technicianId}`);
+                  router.push(
+                    `/technicians/${openRepair.technicianId}?repair=${encodeURIComponent(openRepair.id)}`,
+                  );
                 }
               : undefined
           }
@@ -174,9 +229,11 @@ function Frame({ children }: { children: ReactNode }) {
 
 export default function Shell({ children }: { children: ReactNode }) {
   return (
-    <StoreProvider>
-      <Frame>{children}</Frame>
-    </StoreProvider>
+    <AuthGate>
+      <StoreProvider>
+        <Frame>{children}</Frame>
+      </StoreProvider>
+    </AuthGate>
   );
 }
 

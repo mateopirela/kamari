@@ -2,12 +2,15 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
+import { backend } from "./backend";
 import {
   AVATAR_COLORS,
   DOCS,
@@ -23,14 +26,18 @@ import {
   type Technician,
 } from "./data";
 
-const KEY = "kamari:v1";
-const DEFAULT_OWNER = "Mateo";
-
 interface Company {
   name: string;
   owner: string;
 }
 
+interface PhotoRow {
+  id: string;
+  repair_id: string;
+  data_url: string;
+}
+
+/** What the database holds, mapped to the app's types. */
 interface Data {
   repairs: Repair[];
   technicians: Technician[];
@@ -44,23 +51,30 @@ export type NewRepair = Omit<Repair, "id" | "createdAt" | "status">;
 export type NewTechnician = Omit<Technician, "id" | "color">;
 
 /**
- * Every repair mutation takes an optional `by`: the name of the person acting.
- * It defaults to the owner. Until there is real sign-in, screens pass the
- * technician's name when the action happens in that technician's workspace.
+ * The app's data, loaded from the backend and written through to it.
+ *
+ * Who did something is recorded by the database from the signed-in user, so
+ * the `by` arguments are accepted for older callers and ignored.
  */
 interface Store extends Data {
+  /** True until the first load finishes. */
+  loading: boolean;
+  /** The last failed load or save, in plain words. */
+  error: string | null;
+  dismissError: () => void;
   update: (id: string, patch: Partial<Repair>, by?: string) => void;
   assign: (id: string, techId: string | null, by?: string) => void;
   move: (id: string, column: ColumnKey, by?: string) => void;
   create: (repair: NewRepair, by?: string) => void;
   addNote: (repairId: string, text: string, minutes?: number, by?: string) => void;
-  addTechnician: (tech: NewTechnician) => void;
+  /** Resolves true when the technician was saved. */
+  addTechnician: (tech: NewTechnician) => Promise<boolean>;
   addDoc: (doc: Omit<KnowledgeDoc, "id" | "addedAt">) => void;
   removeDoc: (id: string) => void;
-  /** A technician's question is also recorded in the repair's history. */
   addMessage: (repairId: string, message: Omit<ChatMessage, "id">, by?: string) => void;
   setCompany: (patch: Partial<Company>) => void;
-  reset: () => void;
+  /** Fills an empty workspace with sample technicians, repairs and documents. */
+  loadSample: () => Promise<void>;
   // UI state shared across pages
   openId: string | null;
   setOpenId: (id: string | null) => void;
@@ -71,100 +85,29 @@ interface Store extends Data {
 }
 
 type Draft = Pick<ActivityEvent, "type" | "text" | "minutes">;
-
 const draft = (type: EventType, text: string): Draft => ({ type, text });
 
-function seedEvents(): ActivityEvent[] {
-  const now = Date.now();
-  return REPAIRS.flatMap((r) => {
-    const at = Math.min(new Date(`${r.createdAt}T09:00:00`).getTime(), now - 3600e3);
-    const tech = TECHNICIANS.find((t) => t.id === r.technicianId);
-    const events: ActivityEvent[] = [
-      { id: `${r.id}-created`, repairId: r.id, at, actor: DEFAULT_OWNER, type: "created", text: "created the repair" },
-    ];
-    if (tech)
-      events.push({
-        id: `${r.id}-assigned`,
-        repairId: r.id,
-        at: at + 30 * 60e3,
-        actor: DEFAULT_OWNER,
-        type: "assigned",
-        text: `assigned to ${tech.name}`,
-      });
-    return events;
-  }).sort((a, b) => b.at - a.at);
-}
+/* ------------------------------------------------------------------ */
+/* What changed: turns an edit into history entries                     */
+/* ------------------------------------------------------------------ */
 
-const seed = (): Data => ({
-  repairs: REPAIRS,
-  technicians: TECHNICIANS,
-  docs: DOCS,
-  chats: {},
-  events: seedEvents(),
-  company: { name: "Kamari Repair Co.", owner: DEFAULT_OWNER },
-});
-
-function load(): Data {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const data: Data = { ...seed(), ...JSON.parse(raw) };
-      // Sample documents saved before note text existed pick it up from the seed.
-      data.docs = data.docs.map((d) =>
-        d.content ? d : { ...d, content: DOCS.find((x) => x.id === d.id)?.content },
-      );
-      return data;
-    }
-  } catch {
-    // Corrupt or unavailable storage: fall back to seed data.
-  }
-  return seed();
-}
-
-const today = () => new Date().toISOString().slice(0, 10);
-
-/** Prepends events for one repair, stamped with the actor and current time. */
-function withEvents(d: Data, repairId: string, by: string | undefined, drafts: Draft[]) {
-  if (drafts.length === 0) return d.events;
-  const at = Date.now();
-  const actor = by ?? d.company.owner;
-  return [
-    ...drafts.map((e) => ({ ...e, id: crypto.randomUUID(), repairId, at, actor })),
-    ...d.events,
-  ];
-}
-
-/** Applies a change to one repair and records what changed. */
-function mutate(
-  d: Data,
-  id: string,
-  by: string | undefined,
-  fn: (r: Repair) => [Repair, Draft[]],
-): Data {
-  const current = d.repairs.find((r) => r.id === id);
-  if (!current) return d;
-  const [next, drafts] = fn(current);
-  return {
-    ...d,
-    repairs: d.repairs.map((r) => (r.id === id ? next : r)),
-    events: withEvents(d, id, by, drafts),
-  };
-}
-
-function assignment(d: Data, r: Repair, techId: string | null): [Repair, Draft[]] {
-  if (techId === r.technicianId) return [r, []];
+function assignment(
+  technicians: Technician[],
+  r: Repair,
+  techId: string | null,
+): [Partial<Repair>, Draft[]] {
+  if (techId === r.technicianId) return [{}, []];
   const name = (tid: string | null) =>
-    d.technicians.find((t) => t.id === tid)?.name ?? "someone";
-  const next: Repair = {
-    ...r,
+    technicians.find((t) => t.id === tid)?.name ?? "someone";
+  const patch: Partial<Repair> = {
     technicianId: techId,
     // Coming out of the unassigned pool, a repair starts at "assigned".
     status: techId && !r.technicianId ? "assigned" : r.status,
   };
   if (!techId)
-    return [next, [draft("unassigned", `unassigned it from ${name(r.technicianId)}`)]];
+    return [patch, [draft("unassigned", `unassigned it from ${name(r.technicianId)}`)]];
   return [
-    next,
+    patch,
     [
       draft(
         "assigned",
@@ -199,115 +142,505 @@ function diff(r: Repair, patch: Partial<Repair>): Draft[] {
   return drafts;
 }
 
+/* ------------------------------------------------------------------ */
+/* Database rows <-> app types                                          */
+/* ------------------------------------------------------------------ */
+
+/* eslint-disable @typescript-eslint/no-explicit-any -- untyped Data API rows */
+type Row = Record<string, any>;
+
+const toTechnician = (r: Row): Technician => ({
+  id: r.id,
+  name: r.name,
+  email: r.email ?? undefined,
+  role: r.role,
+  specialties: r.specialties ?? [],
+  availability: r.availability,
+  capacity: r.capacity,
+  color: r.color,
+});
+
+const toRepair = (r: Row, photos: PhotoRow[]): Repair => ({
+  id: r.id,
+  device: r.device,
+  category: r.category,
+  customer: r.customer,
+  issue: r.issue,
+  priority: r.priority,
+  status: r.status,
+  technicianId: r.technician_id,
+  dueDate: r.due_date,
+  createdAt: r.created_at,
+  images: photos.filter((p) => p.repair_id === r.id).map((p) => p.data_url),
+});
+
+const toEvent = (r: Row): ActivityEvent => ({
+  id: r.id,
+  repairId: r.repair_id,
+  at: Date.parse(r.at),
+  actor: r.actor,
+  type: r.type,
+  text: r.text,
+  ...(r.minutes ? { minutes: r.minutes } : {}),
+});
+
+const toDoc = (r: Row): KnowledgeDoc => ({
+  id: r.id,
+  title: r.title,
+  kind: r.kind,
+  category: r.category,
+  source: r.source,
+  addedAt: r.added_at,
+  ...(r.content ? { content: r.content } : {}),
+});
+
+const REPAIR_COLUMNS: Partial<Record<keyof Repair, string>> = {
+  device: "device",
+  category: "category",
+  customer: "customer",
+  issue: "issue",
+  priority: "priority",
+  status: "status",
+  technicianId: "technician_id",
+  dueDate: "due_date",
+};
+
+function repairColumns(patch: Partial<Repair>): Row {
+  const row: Row = {};
+  for (const [key, column] of Object.entries(REPAIR_COLUMNS))
+    if (key in patch) row[column] = patch[key as keyof Repair];
+  return row;
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+class SaveError extends Error {}
+
+/** Unwraps a Data API result, turning its error into a thrown SaveError. */
+function ok<T>(result: { data: T; error: { message: string } | null }, what: string): T {
+  if (result.error) {
+    console.error(what, result.error);
+    throw new SaveError(`Couldn't ${what}. Check your connection and try again.`);
+  }
+  return result.data;
+}
+
+interface Raw {
+  technicians: Technician[];
+  repairRows: Row[];
+  photos: PhotoRow[];
+  events: ActivityEvent[];
+  docs: KnowledgeDoc[];
+  chats: Record<string, ChatMessage[]>;
+  company: Company;
+}
+
+const EMPTY: Raw = {
+  technicians: [],
+  repairRows: [],
+  photos: [],
+  events: [],
+  docs: [],
+  chats: {},
+  company: { name: "", owner: "" },
+};
+
+/** Loads everything. Photo data is fetched only for photos not held yet. */
+async function fetchAll(known: PhotoRow[]): Promise<Raw> {
+  const b = backend();
+  const [techs, repairs, events, docs, chats, company, photoIds] = await Promise.all([
+    b.from("technicians").select("*").order("created_at"),
+    b
+      .from("repairs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false }),
+    b.from("events").select("*").order("at", { ascending: false }).limit(2000),
+    b.from("docs").select("*").order("added_at", { ascending: false }),
+    b.from("chat_messages").select("*").order("created_at"),
+    b.from("company").select("name, owner_name").single(),
+    b.from("repair_photos").select("id, repair_id").order("created_at"),
+  ]);
+
+  const ids = ok(photoIds, "load photos") as Row[];
+  const have = new Map(known.map((p) => [p.id, p]));
+  const missing = ids.filter((p) => !have.has(p.id)).map((p) => p.id);
+  if (missing.length) {
+    const fetched = ok(
+      await b.from("repair_photos").select("id, repair_id, data_url").in("id", missing),
+      "load photos",
+    ) as PhotoRow[];
+    for (const p of fetched) have.set(p.id, p);
+  }
+
+  const byRepair: Record<string, ChatMessage[]> = {};
+  for (const m of ok(chats, "load conversations") as Row[])
+    (byRepair[m.repair_id] ??= []).push({
+      id: m.id,
+      role: m.role,
+      text: m.text,
+      ...(m.images?.length ? { images: m.images } : {}),
+      ...(m.sources?.length ? { sources: m.sources } : {}),
+    });
+
+  const co = ok(company, "load the company profile") as Row;
+  return {
+    technicians: (ok(techs, "load technicians") as Row[]).map(toTechnician),
+    repairRows: ok(repairs, "load repairs") as Row[],
+    photos: ids.flatMap((p) => have.get(p.id) ?? []),
+    events: (ok(events, "load history") as Row[]).map(toEvent),
+    docs: (ok(docs, "load documents") as Row[]).map(toDoc),
+    chats: byRepair,
+    company: { name: co.name, owner: co.owner_name },
+  };
+}
+
+const REFRESH_MS = 20_000;
 const Ctx = createContext<Store | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  // Rendered in the browser only (see AppShell), so reading storage here is safe.
-  const [data, setData] = useState<Data>(load);
+  const [raw, setRaw] = useState<Raw>(EMPTY);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [agentRepairId, setAgentRepairId] = useState<string | null>(null);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(data));
-    } catch {
-      // Quota exceeded (large photos): keep working in memory.
-    }
-  }, [data]);
-
-  const actions = useMemo(
-    () => ({
-      update: (id: string, patch: Partial<Repair>, by?: string) =>
-        setData((d) => mutate(d, id, by, (r) => [{ ...r, ...patch }, diff(r, patch)])),
-      assign: (id: string, techId: string | null, by?: string) =>
-        setData((d) => mutate(d, id, by, (r) => assignment(d, r, techId))),
-      move: (id: string, column: ColumnKey, by?: string) =>
-        setData((d) =>
-          mutate(d, id, by, (r) => {
-            if (column === "unassigned") return assignment(d, r, null);
-            // Status columns only apply once someone owns the repair.
-            if (!r.technicianId) return [r, []];
-            return [{ ...r, status: column }, diff(r, { status: column })];
-          }),
-        ),
-      create: (repair: NewRepair, by?: string) =>
-        setData((d) => {
-          const next =
-            Math.max(1000, ...d.repairs.map((r) => Number(r.id.split("-")[1]))) + 1;
-          const id = `RP-${next}`;
-          const tech = d.technicians.find((t) => t.id === repair.technicianId);
-          const drafts = [draft("created", "created the repair")];
-          const photos = repair.images.length;
-          if (photos)
-            drafts.unshift(draft("photo", `added ${photos} photo${photos === 1 ? "" : "s"}`));
-          if (tech) drafts.unshift(draft("assigned", `assigned to ${tech.name}`));
-          return {
-            ...d,
-            repairs: [
-              { ...repair, id, status: "assigned", createdAt: today() },
-              ...d.repairs,
-            ],
-            events: withEvents(d, id, by, drafts),
-          };
-        }),
-      addNote: (repairId: string, text: string, minutes?: number, by?: string) =>
-        setData((d) => ({
-          ...d,
-          events: withEvents(d, repairId, by, [
-            { type: "note", text, ...(minutes ? { minutes } : {}) },
-          ]),
-        })),
-      addTechnician: (tech: NewTechnician) =>
-        setData((d) => ({
-          ...d,
-          technicians: [
-            ...d.technicians,
-            {
-              ...tech,
-              id: crypto.randomUUID(),
-              color: AVATAR_COLORS[d.technicians.length % AVATAR_COLORS.length],
-            },
-          ],
-        })),
-      addDoc: (doc: Omit<KnowledgeDoc, "id" | "addedAt">) =>
-        setData((d) => ({
-          ...d,
-          docs: [{ ...doc, id: crypto.randomUUID(), addedAt: today() }, ...d.docs],
-        })),
-      removeDoc: (id: string) =>
-        setData((d) => ({ ...d, docs: d.docs.filter((x) => x.id !== id) })),
-      addMessage: (repairId: string, message: Omit<ChatMessage, "id">, by?: string) =>
-        setData((d) => ({
-          ...d,
-          events:
-            message.role === "user"
-              ? withEvents(d, repairId, by, [
-                  draft(
-                    "agent",
-                    message.text
-                      ? `asked the agent: "${message.text.length > 90 ? `${message.text.slice(0, 90)}…` : message.text}"`
-                      : "sent photos to the agent",
-                  ),
-                ])
-              : d.events,
-          chats: {
-            ...d.chats,
-            [repairId]: [
-              ...(d.chats[repairId] ?? []),
-              { ...message, id: crypto.randomUUID() },
-            ],
-          },
-        })),
-      setCompany: (patch: Partial<Company>) =>
-        setData((d) => ({ ...d, company: { ...d.company, ...patch } })),
-      reset: () => setData(seed()),
-    }),
-    [],
+  const repairs = useMemo(
+    () => raw.repairRows.map((r) => toRepair(r, raw.photos)),
+    [raw.repairRows, raw.photos],
   );
 
+  // Latest state for the async actions below, which outlive a render.
+  const latest = useRef({ raw, repairs });
+  useEffect(() => {
+    latest.current = { raw, repairs };
+  }, [raw, repairs]);
+
+  const loadSeq = useRef(0);
+  const refresh = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    try {
+      const next = await fetchAll(latest.current.raw.photos);
+      // A newer load (or a save's own reload) started meanwhile: drop this one.
+      if (seq === loadSeq.current) setRaw(next);
+    } catch (e) {
+      if (seq === loadSeq.current)
+        setError(e instanceof SaveError ? e.message : "Couldn't load the latest data.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") refresh();
+    }, REFRESH_MS);
+    const onFocus = () => refresh();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refresh]);
+
+  const actions = useMemo(() => {
+    /** Runs a save, reports a failure in plain words, then reloads either way. */
+    const save = async (work: () => Promise<void>) => {
+      try {
+        await work();
+      } catch (e) {
+        setError(
+          e instanceof SaveError ? e.message : "Something went wrong saving that change.",
+        );
+      }
+      await refresh();
+    };
+
+    const logEvents = async (repairId: string, drafts: Draft[]) => {
+      if (drafts.length === 0) return;
+      ok(
+        await backend()
+          .from("events")
+          .insert(
+            drafts.map((d) => ({
+              repair_id: repairId,
+              type: d.type,
+              text: d.text,
+              ...(d.minutes ? { minutes: d.minutes } : {}),
+            })),
+          ),
+        "record the history entry",
+      );
+    };
+
+    /** Shows a repair change at once; the save that follows confirms or reverts it. */
+    const optimistic = (id: string, columns: Row) =>
+      setRaw((r) => ({
+        ...r,
+        repairRows: r.repairRows.map((row) => (row.id === id ? { ...row, ...columns } : row)),
+      }));
+
+    const writeRepair = async (id: string, patch: Partial<Repair>) => {
+      const columns = repairColumns(patch);
+      if (Object.keys(columns).length === 0) return;
+      optimistic(id, columns);
+      const rows = ok(
+        await backend().from("repairs").update(columns).eq("id", id).select("id"),
+        "save the repair",
+      ) as Row[];
+      // Row level security hides repairs the user may not change.
+      if (rows.length === 0)
+        throw new SaveError("You can only change repairs assigned to you.");
+    };
+
+    const writePhotos = async (repair: Repair, images: string[]) => {
+      const mine = latest.current.raw.photos.filter((p) => p.repair_id === repair.id);
+      const keep = new Set(images);
+      const removed = mine.filter((p) => !keep.has(p.data_url));
+      const had = new Set(mine.map((p) => p.data_url));
+      const added = images.filter((url) => !had.has(url));
+      if (added.length)
+        ok(
+          await backend()
+            .from("repair_photos")
+            .insert(added.map((data_url) => ({ repair_id: repair.id, data_url }))),
+          "save the photo",
+        );
+      if (removed.length)
+        ok(
+          await backend()
+            .from("repair_photos")
+            .delete()
+            .in(
+              "id",
+              removed.map((p) => p.id),
+            ),
+          "remove the photo",
+        );
+    };
+
+    const find = (id: string) => latest.current.repairs.find((r) => r.id === id);
+
+    return {
+      update: (id: string, patch: Partial<Repair>) =>
+        save(async () => {
+          const repair = find(id);
+          if (!repair) return;
+          const drafts = diff(repair, patch);
+          await writeRepair(id, patch);
+          if (patch.images) await writePhotos(repair, patch.images);
+          await logEvents(id, drafts);
+        }),
+
+      assign: (id: string, techId: string | null) =>
+        save(async () => {
+          const repair = find(id);
+          if (!repair) return;
+          const [patch, drafts] = assignment(latest.current.raw.technicians, repair, techId);
+          await writeRepair(id, patch);
+          await logEvents(id, drafts);
+        }),
+
+      move: (id: string, column: ColumnKey) =>
+        save(async () => {
+          const repair = find(id);
+          if (!repair) return;
+          let patch: Partial<Repair>;
+          let drafts: Draft[];
+          if (column === "unassigned")
+            [patch, drafts] = assignment(latest.current.raw.technicians, repair, null);
+          // Status columns only apply once someone owns the repair.
+          else if (!repair.technicianId) return;
+          else {
+            patch = { status: column };
+            drafts = diff(repair, patch);
+          }
+          await writeRepair(id, patch);
+          await logEvents(id, drafts);
+        }),
+
+      create: (repair: NewRepair) =>
+        save(async () => {
+          const { images, ...fields } = repair;
+          const rows = ok(
+            await backend().from("repairs").insert(repairColumns(fields)).select("id"),
+            "create the repair",
+          ) as Row[];
+          const id = rows[0]?.id as string | undefined;
+          if (!id) throw new SaveError("Only the owner can create repairs.");
+          if (images.length)
+            ok(
+              await backend()
+                .from("repair_photos")
+                .insert(images.map((data_url) => ({ repair_id: id, data_url }))),
+              "save the photos",
+            );
+          const tech = latest.current.raw.technicians.find(
+            (t) => t.id === repair.technicianId,
+          );
+          const n = images.length;
+          await logEvents(id, [
+            draft("created", "created the repair"),
+            ...(tech ? [draft("assigned", `assigned to ${tech.name}`)] : []),
+            ...(n ? [draft("photo", `added ${n} photo${n === 1 ? "" : "s"}`)] : []),
+          ]);
+        }),
+
+      addNote: (repairId: string, text: string, minutes?: number) =>
+        save(() => logEvents(repairId, [{ type: "note", text, minutes }])),
+
+      addTechnician: async (tech: NewTechnician) => {
+        let saved = false;
+        await save(async () => {
+          const result = await backend()
+            .from("technicians")
+            .insert({
+              name: tech.name,
+              email: tech.email || null,
+              role: tech.role,
+              specialties: tech.specialties,
+              availability: tech.availability,
+              capacity: tech.capacity,
+              color:
+                AVATAR_COLORS[latest.current.raw.technicians.length % AVATAR_COLORS.length],
+            });
+          if (result.error?.code === "WRITE_CONFLICT")
+            throw new SaveError("Someone on the team already uses that email.");
+          ok(result, "add the technician");
+          saved = true;
+        });
+        return saved;
+      },
+
+      addDoc: (doc: Omit<KnowledgeDoc, "id" | "addedAt">) =>
+        save(async () => {
+          ok(
+            await backend()
+              .from("docs")
+              .insert({
+                title: doc.title,
+                kind: doc.kind,
+                category: doc.category,
+                content: doc.content ?? null,
+              }),
+            "add the document",
+          );
+        }),
+
+      removeDoc: (id: string) =>
+        save(async () => {
+          ok(await backend().from("docs").delete().eq("id", id), "remove the document");
+        }),
+
+      addMessage: (repairId: string, message: Omit<ChatMessage, "id">) =>
+        save(async () => {
+          ok(
+            await backend()
+              .from("chat_messages")
+              .insert({
+                repair_id: repairId,
+                role: message.role,
+                text: message.text,
+                images: message.images ?? [],
+                sources: message.sources ?? [],
+              }),
+            "save the message",
+          );
+          // A technician's question is also part of the repair's history.
+          if (message.role === "user")
+            await logEvents(repairId, [
+              draft(
+                "agent",
+                message.text
+                  ? `asked the agent: "${message.text.length > 90 ? `${message.text.slice(0, 90)}…` : message.text}"`
+                  : "sent photos to the agent",
+              ),
+            ]);
+        }),
+
+      setCompany: (patch: Partial<Company>) =>
+        save(async () => {
+          const columns: Row = {};
+          if (patch.name !== undefined) columns.name = patch.name;
+          if (patch.owner !== undefined) columns.owner_name = patch.owner;
+          ok(
+            await backend().from("company").update(columns).eq("id", true),
+            "save the company profile",
+          );
+        }),
+
+      loadSample: () =>
+        save(async () => {
+          const b = backend();
+          const techs = ok(
+            await b
+              .from("technicians")
+              .insert(
+                TECHNICIANS.map((t) => ({
+                  name: t.name,
+                  role: t.role,
+                  specialties: t.specialties,
+                  availability: t.availability,
+                  capacity: t.capacity,
+                  color: t.color,
+                })),
+              )
+              .select("id, name"),
+            "add the sample technicians",
+          ) as Row[];
+          const techId = (sampleId: string | null) => {
+            const name = TECHNICIANS.find((t) => t.id === sampleId)?.name;
+            return techs.find((t) => t.name === name)?.id ?? null;
+          };
+          const created = ok(
+            await b
+              .from("repairs")
+              .insert(
+                // Oldest first, so the newest sample gets the highest number.
+                [...REPAIRS].reverse().map((r) => ({
+                  ...repairColumns(r),
+                  technician_id: techId(r.technicianId),
+                })),
+              )
+              .select("id"),
+            "add the sample repairs",
+          ) as Row[];
+          ok(
+            await b.from("events").insert(
+              created.map((r) => ({
+                repair_id: r.id,
+                type: "created",
+                text: "created the repair (sample data)",
+              })),
+            ),
+            "record the history entries",
+          );
+          ok(
+            await b.from("docs").insert(
+              DOCS.map((d) => ({
+                title: d.title,
+                kind: d.kind,
+                category: d.category,
+                content: d.content ?? null,
+              })),
+            ),
+            "add the sample documents",
+          );
+        }),
+    };
+  }, [refresh]);
+
   const value: Store = {
-    ...data,
+    repairs,
+    technicians: raw.technicians,
+    docs: raw.docs,
+    chats: raw.chats,
+    events: raw.events,
+    company: raw.company,
+    loading,
+    error,
+    dismissError: () => setError(null),
     ...actions,
     openId,
     setOpenId,
