@@ -87,8 +87,9 @@ def test_line_order_does_not_matter():
     shuffled = Page(base.index, base.width, base.height, list(reversed(base.lines)), base.char_count,
                     base.image_coverage, kind="figure")
     out = analyze([shuffled])[0]
-    assert out.label == "12"
-    assert out.title == "Heading Wiring Diagram"
+    assert out.label == "G37"  # footer preferred over header
+    assert out.title == "Heading Wiring Diagram"  # top-most match
+    assert [l.text for l in out.lines] == [l.text for l in shuffled.lines if l.text not in {"Page G37"}]
 
 
 def test_small_doc_keeps_zone_lines():

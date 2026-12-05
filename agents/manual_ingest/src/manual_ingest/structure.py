@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import replace
 from functools import lru_cache
 
 from lingua import Language, LanguageDetectorBuilder
@@ -74,32 +73,27 @@ def _is_noise(lines: list[TextLine]) -> bool:
 
 
 def _figure_title(lines: list[TextLine]) -> str | None:
-    for l in lines:
-        if _FIGURE_WORDS.search(l.text):
-            return l.text.strip()
     if not lines:
         return None
-    return max(lines, key=lambda l: l.size).text.strip()
+    matches = [l for l in lines if _FIGURE_WORDS.search(l.text)]
+    if matches:
+        return min(matches, key=lambda l: l.top).text.strip()
+    return max(lines, key=lambda l: (l.size, -l.top)).text.strip()
 
 
 def analyze(pages: list[Page]) -> list[CleanPage]:
-    # Reading order is not guaranteed by the parser: sort once, use everywhere.
-    analyzable = [
-        replace(p, lines=sorted(p.lines, key=lambda l: (l.top, l.x0)))
-        for p in pages
-        if p.kind != "scanned"
-    ]
+    analyzable = [p for p in pages if p.kind != "scanned"]
     running = _running_keys(analyzable)
     out: list[CleanPage] = []
     for page in analyzable:
         label: str | None = None
         label_line: TextLine | None = None
-        for l in page.lines:
-            if _in_zone(l, page):
-                m = _LABEL.match(l.text.strip())
-                if m:
-                    label, label_line = m.group(1), l
-                    break
+        candidates = [l for l in page.lines if _in_zone(l, page) and _LABEL.match(l.text.strip())]
+        footer = sorted((l for l in candidates if l.top > page.height / 2), key=lambda l: -l.top)
+        header = sorted((l for l in candidates if l.top <= page.height / 2), key=lambda l: l.top)
+        if footer or header:
+            label_line = (footer + header)[0]
+            label = _LABEL.match(label_line.text.strip()).group(1)  # type: ignore[union-attr]
         lines = [
             l
             for l in page.lines
