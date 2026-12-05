@@ -1,8 +1,11 @@
+import logging
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 
+from manual_ingest import ocr as ocr_mod
+from manual_ingest.parse import ParseError
 from manual_ingest.ocr import apply_ocr, classify_page, ocr_available, ocr_pages
 from manual_ingest.ocrworker import group_words
 from manual_ingest.records import Page, TextLine
@@ -69,3 +72,38 @@ def test_ocr_scanned_fixture(tmp_path: Path):
     pdf.output(str(path))
     result = ocr_pages(path, [1])
     assert "REPLACE" in " ".join(ln.text for ln in result[1]).upper()
+
+
+def test_apply_ocr_empty_result_stays_scanned():
+    out = apply_ocr([_page(1, cov=0.9)], {1: []})
+    assert out[0].kind == "scanned" and not out[0].ocr and out[0].lines == []
+
+
+def _fake_sandbox(calls, fail_call=None):
+    import json
+
+    def fake(module, args, timeout_s):
+        calls.append([int(x) for x in args[2].split(",")])
+        if fail_call == len(calls):
+            raise ParseError("corrupt")
+        return json.dumps({str(i): [TextLine("x", 0.0, 0.0, 1.0).to_dict()] for i in calls[-1]}).encode()
+
+    return fake
+
+
+def test_ocr_pages_batches(monkeypatch, tmp_path: Path):
+    calls: list[list[int]] = []
+    monkeypatch.setattr(ocr_mod, "run_sandboxed", _fake_sandbox(calls))
+    result = ocr_pages(tmp_path / "a.pdf", list(range(1, 26)))
+    assert [len(c) for c in calls] == [10, 10, 5]
+    assert sorted(result) == list(range(1, 26))
+
+
+def test_ocr_pages_batch_failure_is_isolated(monkeypatch, tmp_path: Path, caplog):
+    calls: list[list[int]] = []
+    monkeypatch.setattr(ocr_mod, "run_sandboxed", _fake_sandbox(calls, fail_call=2))
+    with caplog.at_level(logging.WARNING, logger="manual_ingest.ocr"):
+        result = ocr_pages(tmp_path / "a.pdf", list(range(1, 26)))
+    assert sorted(result) == list(range(1, 11)) + list(range(21, 26))
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(msgs) == 1 and "11" in msgs[0] and "20" in msgs[0] and "corrupt" in msgs[0]
