@@ -2,11 +2,13 @@
 
 import {
   ArrowLeft,
+  AudioLines,
   BookOpen,
   Bot,
   CalendarDays,
   FileText,
   Images,
+  Keyboard,
   MessageSquare,
   Mic,
   NotebookPen,
@@ -33,7 +35,13 @@ import {
   type Repair,
   type Status,
 } from "@/lib/data";
-import { canSpeak, speak, stopSpeaking, useDictation } from "@/lib/speech";
+import {
+  canSpeak,
+  speak,
+  stopSpeaking,
+  useDictation,
+  useSpeaking,
+} from "@/lib/speech";
 import { useStore } from "@/lib/store";
 import { NoteComposer, Timeline, totalMinutes } from "./activity";
 import { LiveCamera } from "./live-camera";
@@ -79,6 +87,16 @@ function AgentChat({
   const [readAloud, setReadAloud] = useState(
     () => localStorage.getItem("kamari:read-aloud") !== "off",
   );
+  // Talking is the default; typing is the alternative the technician can switch to.
+  const [mode, setMode] = useState<"voice" | "text">(() =>
+    localStorage.getItem("kamari:talk-mode") === "text" ? "text" : "voice",
+  );
+  const switchMode = (next: "voice" | "text") => {
+    setMode(next);
+    localStorage.setItem("kamari:talk-mode", next);
+    if (next === "text") stopSpeaking();
+  };
+  const speaking = useSpeaking();
   const end = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -120,7 +138,8 @@ function AgentChat({
         text: reply.text,
         sources: reply.sources,
       });
-      if (spoken && readAloud) speak(reply.text);
+      // In voice mode every reply is spoken; in text mode only replies to spoken questions.
+      if (mode === "voice" || (spoken && readAloud)) speak(reply.text);
     } catch {
       addMessage(repair.id, {
         role: "agent",
@@ -134,6 +153,154 @@ function AgentChat({
   // Speaking sends the message as soon as the technician pauses.
   const dictation = useDictation((text) => send(text, attached, true));
 
+  const photoPicker = (
+    <input
+      ref={fileInput}
+      type="file"
+      accept="image/*"
+      multiple
+      hidden
+      onChange={(e) => {
+        if (e.target.files) attach(e.target.files);
+        e.target.value = "";
+      }}
+    />
+  );
+
+  /* ---------------- Voice: an orb you talk to ---------------- */
+  if (mode === "voice" && (dictation.supported || dictation.checking)) {
+    const phase = dictation.listening
+      ? "listening"
+      : dictation.transcribing || thinking
+        ? "thinking"
+        : speaking
+          ? "speaking"
+          : "idle";
+    const last = messages[messages.length - 1];
+    const status = dictation.error
+      ? dictation.error
+      : {
+          idle: "Tap to talk",
+          listening: "Listening… tap when you're done",
+          thinking: dictation.transcribing ? "Got it…" : "Thinking…",
+          speaking: "Tap to stop",
+        }[phase];
+    const tap = () => {
+      if (phase === "listening") dictation.stop();
+      else if (phase === "speaking") stopSpeaking();
+      else if (phase === "idle") dictation.start();
+    };
+
+    return (
+      <section className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-y-auto px-6 py-6">
+          <button
+            onClick={tap}
+            disabled={phase === "thinking" || dictation.checking}
+            aria-label={
+              phase === "listening"
+                ? "Stop listening"
+                : phase === "speaking"
+                  ? "Stop the reply"
+                  : "Talk to the agent"
+            }
+            className="relative flex size-44 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-4 focus-visible:ring-orange-200 disabled:cursor-default sm:size-52"
+          >
+            {phase === "listening" && (
+              <>
+                <span className="absolute inset-0 animate-ping rounded-full bg-orange-400/25" />
+                <span className="absolute inset-2 animate-pulse rounded-full bg-orange-400/20" />
+              </>
+            )}
+            <span
+              className={`absolute inset-4 rounded-full bg-[radial-gradient(circle_at_30%_28%,#fed7aa,#f97316_45%,#c2410c_80%)] shadow-[0_0_70px_rgba(234,88,12,0.45)] transition-all duration-500 ${
+                {
+                  idle: "animate-[pulse_4s_ease-in-out_infinite]",
+                  listening: "scale-105",
+                  thinking: "scale-90 opacity-60",
+                  speaking: "scale-110 animate-[pulse_0.9s_ease-in-out_infinite]",
+                }[phase]
+              }`}
+            />
+            {phase === "thinking" && (
+              <span className="absolute inset-1 animate-spin rounded-full border-2 border-orange-200 border-t-orange-600" />
+            )}
+            <span className="relative text-white">
+              {phase === "listening" ? (
+                <Square size={30} />
+              ) : phase === "speaking" ? (
+                <Volume2 size={36} />
+              ) : phase === "idle" ? (
+                <Mic size={38} />
+              ) : null}
+            </span>
+          </button>
+
+          <p
+            role="status"
+            className={`text-center text-sm ${dictation.error ? "text-red-600" : "text-zinc-500"}`}
+          >
+            {status}
+          </p>
+
+          {/* The latest reply, for when the workshop is too loud to hear it. */}
+          {last?.role === "agent" && phase !== "listening" && (
+            <p className="max-h-32 max-w-md overflow-y-auto whitespace-pre-wrap text-center text-sm leading-relaxed text-zinc-700">
+              {last.text}
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 border-t border-zinc-200 bg-white p-3">
+          <button
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            aria-label="Add photos to your next message"
+            title="Add photos to your next message"
+            className="rounded-md border border-zinc-200 p-2.5 text-zinc-600 hover:bg-zinc-50"
+          >
+            <Paperclip size={16} />
+          </button>
+          {photoPicker}
+          <div className="flex min-w-0 flex-1 gap-2 overflow-x-auto">
+            {attached.map((src, i) => (
+              <div key={i} className="relative shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={src}
+                  alt={`Photo to send ${i + 1}`}
+                  className="size-10 rounded-md object-cover"
+                />
+                <button
+                  type="button"
+                  aria-label={`Remove photo ${i + 1}`}
+                  onClick={() => setAttached((a) => a.filter((_, j) => j !== i))}
+                  className="absolute -right-1.5 -top-1.5 rounded-full bg-zinc-900 p-0.5 text-white"
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            ))}
+            {attached.length > 0 && (
+              <span className="self-center whitespace-nowrap text-xs text-zinc-500">
+                Sent with what you say next
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => switchMode("text")}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-50"
+          >
+            <Keyboard size={14} />
+            Type instead
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  /* ---------------- Text: the written conversation ---------------- */
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
@@ -248,6 +415,17 @@ function AgentChat({
           </div>
         )}
         <div className="flex gap-2">
+          {dictation.supported && (
+            <button
+              type="button"
+              onClick={() => switchMode("voice")}
+              aria-label="Switch to voice"
+              title="Switch to voice"
+              className="rounded-md border border-zinc-200 px-2.5 text-orange-600 hover:bg-orange-50"
+            >
+              <AudioLines size={16} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => fileInput.current?.click()}
@@ -257,17 +435,7 @@ function AgentChat({
           >
             <Paperclip size={16} />
           </button>
-          <input
-            ref={fileInput}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files) attach(e.target.files);
-              e.target.value = "";
-            }}
-          />
+          {photoPicker}
           <input
             value={dictation.listening ? dictation.interim : draft}
             readOnly={dictation.listening}

@@ -240,6 +240,8 @@ export function useDictation(onFinal: (text: string) => void) {
   useEffect(() => () => session.current?.abort(), []);
 
   return {
+    /** True until we know which engine this browser will use. */
+    checking: cloud === null,
     /** False while the engine is still being decided, and where neither works. */
     supported: cloud !== null && (useCloud || Boolean(recognitionCtor())),
     listening,
@@ -261,12 +263,36 @@ export function useDictation(onFinal: (text: string) => void) {
 let playing: HTMLAudioElement | null = null;
 let speakSeq = 0;
 
+// Whether a reply is being read (or its audio is being fetched) right now.
+let speakingNow = false;
+const speakingListeners = new Set<(speaking: boolean) => void>();
+function setSpeaking(value: boolean) {
+  if (speakingNow === value) return;
+  speakingNow = value;
+  for (const listener of speakingListeners) listener(value);
+}
+
+/** True from the moment a reply starts being read until it ends or is stopped. */
+export function useSpeaking() {
+  const [speaking, set] = useState(speakingNow);
+  useEffect(() => {
+    speakingListeners.add(set);
+    return () => {
+      speakingListeners.delete(set);
+    };
+  }, []);
+  return speaking;
+}
+
 export const canSpeak = () => typeof window !== "undefined";
 
-function browserSpeak(text: string) {
-  if (!("speechSynthesis" in window)) return;
+function browserSpeak(text: string, seq: number) {
+  if (!("speechSynthesis" in window)) return setSpeaking(false);
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = language();
+  utterance.onend = utterance.onerror = () => {
+    if (seq === speakSeq) setSpeaking(false);
+  };
   window.speechSynthesis.speak(utterance);
 }
 
@@ -275,6 +301,7 @@ export async function speak(text: string) {
   if (typeof window === "undefined") return;
   stopSpeaking();
   const seq = ++speakSeq;
+  setSpeaking(true);
   // Bullets and quotes read badly; line breaks become pauses.
   const clean = text.replace(/[•"]/g, "").replace(/\n+/g, ". ");
 
@@ -290,7 +317,10 @@ export async function speak(text: string) {
       // Something newer was asked for (or speech was stopped) while this loaded.
       if (seq !== speakSeq) return URL.revokeObjectURL(url);
       const audio = new Audio(url);
-      audio.onended = audio.onerror = () => URL.revokeObjectURL(url);
+      audio.onended = audio.onerror = () => {
+        URL.revokeObjectURL(url);
+        if (seq === speakSeq) setSpeaking(false);
+      };
       playing = audio;
       await audio.play();
       return;
@@ -298,12 +328,13 @@ export async function speak(text: string) {
       // Fall through to the browser's voice.
     }
   }
-  if (seq === speakSeq) browserSpeak(clean);
+  if (seq === speakSeq) browserSpeak(clean, seq);
 }
 
 export function stopSpeaking() {
   if (typeof window === "undefined") return;
   speakSeq++;
+  setSpeaking(false);
   playing?.pause();
   playing = null;
   if ("speechSynthesis" in window) window.speechSynthesis.cancel();
