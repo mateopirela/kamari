@@ -741,20 +741,27 @@ export function LiveCamera({
             </p>
           ) : (
             <>
+              {/* Percia's own uploader, shown here: the file goes from this
+                  browser straight to Percia, which this app's server could
+                  not relay (hosting caps a request at 6 MB). */}
+              <iframe
+                src={upload.url}
+                title="Upload a video"
+                className="h-[26rem] w-full rounded-md border border-zinc-200"
+              />
+              <p className="max-w-sm text-xs text-zinc-500">
+                {uploading
+                  ? "Uploading… stay on this tab until it finishes."
+                  : "Choose a video above (mp4, mov, webm or mkv, up to 500 MB). It continues here by itself once the upload is done."}
+              </p>
               <a
                 href={upload.url}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
+                className="text-xs text-zinc-500 underline"
               >
-                <Upload size={15} />
-                Choose the video
+                Uploader not showing? Open it in a new tab
               </a>
-              <p className="max-w-sm text-xs text-zinc-500">
-                {uploading
-                  ? "Uploading… keep the Percia page open until it finishes."
-                  : "Opens Percia's upload page (mp4, mov, webm or mkv). Come back here when it's done; the link works for 30 minutes."}
-              </p>
             </>
           )}
         </div>
