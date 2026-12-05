@@ -1,5 +1,6 @@
 /**
- * The repair agent: Claude on Amazon Bedrock, answering one technician message
+ * The repair agent: OpenAI when OPENAI_API_KEY is set (see agent-openai.ts),
+ * otherwise Claude on Amazon Bedrock, answering one technician message
  * with the repair, its work notes and the matching knowledge-base documents as
  * context. Only import this from route handlers.
  *
@@ -11,6 +12,13 @@ import { createHash } from "node:crypto";
 import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
 import Anthropic from "@anthropic-ai/sdk";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
+import {
+  OPENAI_MODEL,
+  completeOpenAi,
+  openAiConfigured,
+  type OpenAiMessage,
+  type OpenAiPart,
+} from "./agent-openai";
 import { DOC_KIND_LABEL, type KnowledgeDoc, type Repair } from "./data";
 
 const MODEL =
@@ -145,6 +153,59 @@ export async function answer(ctx: AgentContext): Promise<AgentResult> {
   ];
 
   const started = Date.now();
+
+  // With an OpenAI key the agent runs there; otherwise on Claude through Bedrock.
+  if (openAiConfigured()) {
+    const sent: OpenAiMessage[] = [
+      { role: "system", content: SYSTEM },
+      ...messages.map(
+        (m): OpenAiMessage =>
+          typeof m.content === "string"
+            ? { role: m.role, content: m.content }
+            : {
+                role: "user",
+                content: m.content.flatMap((b): OpenAiPart[] =>
+                  b.type === "text"
+                    ? [{ type: "text", text: b.text }]
+                    : b.type === "image" && b.source.type === "base64"
+                      ? [
+                          {
+                            type: "image_url",
+                            image_url: {
+                              url: `data:${b.source.media_type};base64,${b.source.data}`,
+                            },
+                          },
+                        ]
+                      : [],
+                ),
+              },
+      ),
+    ];
+    const r = await completeOpenAi(sent);
+    const turn: TurnLog = {
+      model: OPENAI_MODEL,
+      systemSha: SYSTEM_SHA,
+      messages: messages.map((m) =>
+        typeof m.content === "string"
+          ? m
+          : {
+              role: m.role,
+              content: m.content.map((b) =>
+                b.type === "image" ? { type: "image", omitted: true } : b,
+              ),
+            },
+      ),
+      stopReason: r.ok ? r.stopReason : null,
+      inputTokens: r.ok ? r.inputTokens : null,
+      outputTokens: r.ok ? r.outputTokens : null,
+      cacheReadTokens: r.ok ? r.cacheReadTokens : null,
+      latencyMs: Date.now() - started,
+    };
+    return r.ok
+      ? { ok: true, text: r.text, log: turn }
+      : { ok: false, status: r.status, code: r.code, message: r.message, log: turn };
+  }
+
   const log = (response?: Anthropic.Message): TurnLog => ({
     model: MODEL,
     systemSha: SYSTEM_SHA,

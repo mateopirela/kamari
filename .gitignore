@@ -43,3 +43,21 @@ next-env.d.ts
 
 .secrets/
 /amplify.local.json
+
+# python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+
+# scripts: Icecat lookup artifacts (manuals, partial downloads, outcome logs)
+scripts/**/__pycache__/
+scripts/*.pdf
+scripts/*.pdf.part
+scripts/*-manual*.pdf
+scripts/owner-manual*.pdf
+scripts/*_outcomes.jsonl
+scripts/icecat_lookup_outcomes.jsonl
+*.log
