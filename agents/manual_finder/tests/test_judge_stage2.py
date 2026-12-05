@@ -138,3 +138,73 @@ def test_scan_sends_images(setup, make_image_only_pdf):
     j.check(answer())
     content = m.calls[0][-1]["content"]
     assert sum(c["type"] == "image" for c in content) == 3
+
+
+class FlakyModel(FakeModel):
+    def __init__(self, content, failures):
+        super().__init__(content)
+        self.failures = failures
+
+    def generate(self, messages, **kwargs):
+        self.calls.append(messages)
+        if len(self.calls) <= self.failures:
+            raise RuntimeError("503")
+        return ChatMessage(role="assistant", content=json.dumps(self.content))
+
+
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch):
+    monkeypatch.setattr("manual_finder.judge.time.sleep", lambda s: None)
+
+
+def test_transient_then_success(setup):
+    j, _, st = setup(verdict())
+    j.model = FlakyModel(verdict(), 2)
+    assert j.check(answer()) is True
+    assert len(j.model.calls) == 3
+
+
+def test_always_failing_is_unavailable(setup):
+    j, _, st = setup(verdict())
+    j.model = FlakyModel(verdict(), 99)
+    with pytest.raises(JudgeRejected, match="temporarily unavailable"):
+        j.check(answer())
+    assert st.rejections == [] and st.judge_errors == 1 and j.last_verdict is None
+
+
+def test_scan_render_failure_no_model_call(setup, make_image_only_pdf, monkeypatch):
+    j, m, _ = setup(verdict(), pdf=make_image_only_pdf(6))
+    monkeypatch.setattr("manual_finder.judge.render_pages", lambda p, n=3: [])
+    with pytest.raises(JudgeRejected, match="could not be rendered"):
+        j.check(answer())
+    assert m.calls == []
+
+
+def test_fallback_not_replaced_by_worse(setup):
+    j, _, st = setup(verdict(kind="owner", confidence=0.9))
+    with pytest.raises(JudgeRejected):
+        j.check(answer())
+    first = st.fallback
+    j.model = FakeModel(verdict(kind="owner", model_match="covers_model", confidence=0.95))
+    with pytest.raises(JudgeRejected):
+        j.check(answer())
+    assert st.fallback is first
+
+
+@pytest.mark.parametrize("bad", [{"is_manual": "false"}, {"confidence": float("nan")}, {"confidence": 1.5}])
+def test_strict_validation(setup, bad):
+    j, _, _ = setup(verdict(**bad))
+    with pytest.raises(JudgeRejected, match="unparseable"):
+        j.check(answer())
+
+
+def test_non_str_candidate_id(setup):
+    j, _, _ = setup(verdict())
+    with pytest.raises(JudgeRejected, match="unknown candidate_id"):
+        j.check({"candidate_id": ["c1"]})
+
+
+def test_stage1_model_missing_hint(setup, make_pdf):
+    j, _, _ = setup(verdict(), pdf=make_pdf([LONG] * 5))
+    with pytest.raises(JudgeRejected, match="model-number spelling variant"):
+        j.check(answer())

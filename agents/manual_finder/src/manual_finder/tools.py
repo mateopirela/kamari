@@ -55,6 +55,7 @@ class RunState:
     seen_urls: set[str] = field(default_factory=set)
     download_attempts: int = 0
     search_keys: set[str] = field(default_factory=set)
+    judge_errors: int = 0
 
 
 def query_key(query: str) -> str:

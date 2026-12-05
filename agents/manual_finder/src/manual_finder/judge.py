@@ -6,7 +6,9 @@ import json
 import re
 import subprocess
 import sys
+import math
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -93,6 +95,7 @@ SERVICE_SEARCHES_BEFORE_OWNER = 3
 KINDS = ("service", "owner", "installation", "parts", "other")
 MODEL_MATCHES = ("exact", "covers_model", "family_only", "none")
 UNPARSEABLE = "judge output unparseable"
+GENERATE_ATTEMPTS = 3
 
 
 @dataclass
@@ -124,15 +127,25 @@ def parse_verdict(raw: str | None) -> JudgeVerdict:
             data = json.loads(text[start : end + 1])
         if not isinstance(data, dict):
             return _unparseable()
+        conf = data["confidence"]
+        if (
+            not isinstance(data["is_manual"], bool)
+            or not isinstance(data["brand_match"], bool)
+            or isinstance(conf, bool)
+            or not isinstance(conf, (int, float))
+            or not math.isfinite(conf)
+            or not 0 <= conf <= 1
+        ):
+            return _unparseable()
         kind, mm = data["kind"], data["model_match"]
         if kind not in KINDS or mm not in MODEL_MATCHES:
             return _unparseable()
         return JudgeVerdict(
-            is_manual=bool(data["is_manual"]),
+            is_manual=data["is_manual"],
             kind=kind,
-            brand_match=bool(data["brand_match"]),
+            brand_match=data["brand_match"],
             model_match=mm,
-            confidence=float(data["confidence"]),
+            confidence=float(conf),
             reason=str(data.get("reason", "")),
         )
     except (ValueError, KeyError, TypeError):
@@ -166,7 +179,7 @@ def render_pages(path: Path, n: int = SCAN_IMAGE_PAGES) -> list[Any]:
 def _rejection_message(v: JudgeVerdict) -> str | None:
     """Reason plus hint, or None when the verdict passes the accept rule."""
     if v.reason == UNPARSEABLE:
-        return UNPARSEABLE + ". Try a different candidate."
+        return UNPARSEABLE + ". Resubmit the same candidate_id once, then try another candidate."
     if not v.is_manual:
         return f"not a manual ({v.reason}). Add \"service\" to your search terms."
     if not v.brand_match:
@@ -188,6 +201,14 @@ def _rejection_message(v: JudgeVerdict) -> str | None:
     return None
 
 
+def _better_fallback(v: JudgeVerdict, current: Any) -> bool:
+    if current is None:
+        return True
+    old = current[1]
+    rank = lambda x: (x.model_match == "exact", x.confidence)  # noqa: E731
+    return rank(v) > rank(old)
+
+
 class Judge:
     def __init__(self, model: "Model", brand: str, model_number: str, state: "RunState"):
         self.model = model
@@ -203,16 +224,23 @@ class Judge:
             _, text = pdf_info(candidate.path, STAGE2_TEXT_PAGES)
             content.append({"type": "text", "text": JUDGE_TEXT_BLOCK.format(text=text)})
         else:
-            for img in render_pages(candidate.path):
-                content.append({"type": "image", "image": img})
-        try:
-            msg = self.model.generate([{"role": "user", "content": content}])
-            raw = msg.content
-            if isinstance(raw, list):
-                raw = "".join(c.get("text", "") for c in raw if isinstance(c, dict))
-        except Exception:  # noqa: BLE001 - a failing judge call is a rejection, not a crash
-            return _unparseable()
-        return parse_verdict(raw)
+            images = render_pages(candidate.path)
+            if not images:
+                raise self._reject("scanned PDF could not be rendered; try another candidate")
+            content.extend({"type": "image", "image": img} for img in images)
+        raw = None
+        for attempt in range(GENERATE_ATTEMPTS):
+            try:
+                msg = self.model.generate([{"role": "user", "content": content}])
+                raw = msg.content
+                if isinstance(raw, list):
+                    raw = "".join(c.get("text", "") for c in raw if isinstance(c, dict))
+                return parse_verdict(raw)
+            except Exception:  # noqa: BLE001 - transient provider faults are retried
+                if attempt < GENERATE_ATTEMPTS - 1:
+                    time.sleep(2**attempt)
+        self.state.judge_errors += 1
+        raise JudgeRejected("judge temporarily unavailable; resubmit the same candidate_id")
 
     def _reject(self, reason: str) -> JudgeRejected:
         self.state.rejections.append(reason)
@@ -227,12 +255,15 @@ class Judge:
             raise self._reject(
                 'final answer must be {"candidate_id": ..., "claimed_kind": ...}'
             ) from None
-        candidate = self.state.candidates.get(cid)
+        candidate = self.state.candidates.get(cid) if isinstance(cid, str) else None
         if candidate is None:
             raise self._reject("unknown candidate_id")
         s1 = stage1(candidate.path, self.model_number)
         if not s1.ok:
-            raise self._reject(s1.reason)
+            reason = s1.reason
+            if s1.has_text and not s1.model_found:
+                reason += ". Hint: try a model-number spelling variant."
+            raise self._reject(reason)
         v = self.stage2(candidate, s1)
         self.last_verdict = v
         msg = _rejection_message(v)
@@ -243,7 +274,8 @@ class Judge:
 
             n = sum(1 for q in self.state.searches if is_service_query(q))
             if n < SERVICE_SEARCHES_BEFORE_OWNER:
-                self.state.fallback = (candidate, v)
+                if _better_fallback(v, self.state.fallback):
+                    self.state.fallback = (candidate, v)
                 raise self._reject(
                     "owner's manual kept as fallback; keep looking for the service manual"
                 )
