@@ -311,3 +311,22 @@ STEP_FUNCS = {
     "parsing": parse_step, "ocr": ocr_step, "chunking": chunk_step,
     "embedding": embed_step, "publishing": publish_step,
 }
+
+
+# ---------------------------------------------------------------- reindex
+
+def reset_for_reindex(conn: psycopg.Connection, settings: Settings, doc_id: int) -> None:
+    """Drop chunk and embedding artifacts, keep parse/OCR output, and rewind to `ocr`.
+
+    The caller then enqueues the document at `chunking`. Published chunks stay searchable
+    meanwhile because search filters on `active_version`, not on status.
+    """
+    doc = store.get_document(conn, doc_id)
+    wd = _workdir(settings, doc)
+    for path in (wd.chunks, wd.embeddings):
+        path.unlink(missing_ok=True)
+    conn.execute(
+        "UPDATE documents SET status = 'ocr', lease_until = NULL, updated_at = now() WHERE id = %s",
+        (doc_id,),
+    )
+    conn.commit()

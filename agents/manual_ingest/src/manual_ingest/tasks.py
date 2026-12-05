@@ -8,7 +8,7 @@ from celery import chain
 from manual_ingest import db, metadata, pipeline, store
 from manual_ingest.celery_app import app
 from manual_ingest.config import Settings, load_settings
-from manual_ingest.constants import MAX_TRANSIENT_RETRIES
+from manual_ingest.constants import MAX_TRANSIENT_RETRIES, REAP_MAX_ATTEMPTS
 from manual_ingest.embed import OpenAIEmbedder, TransientEmbedError
 
 log = logging.getLogger(__name__)
@@ -78,6 +78,27 @@ def scan_inbox() -> list[int]:
     for doc_id in ids:
         ingest_document.delay(doc_id)
     return ids
+
+
+@app.task(name="reap_stale")
+def reap_stale() -> list[int]:
+    """Re-enqueue stalled documents; give up on those that have used up their attempts."""
+    settings = get_settings()
+    conn = db.connect(settings.database_url)
+    try:
+        stale = store.stale_documents(conn)
+        resumed: list[tuple[int, str]] = []
+        for doc_id, start_at in stale:
+            if store.get_document(conn, doc_id)["attempts"] >= REAP_MAX_ATTEMPTS:
+                log.error("doc %s: reaper attempts exhausted", doc_id)
+                store.fail(conn, doc_id, "failed", "reaper_attempts_exhausted")
+            else:
+                resumed.append((doc_id, start_at))
+    finally:
+        conn.close()
+    for doc_id, start_at in resumed:
+        ingest_document.delay(doc_id, start_at=start_at)
+    return [doc_id for doc_id, _ in resumed]
 
 
 @app.task(name="ingest_document")
