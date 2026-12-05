@@ -186,6 +186,8 @@ def _find_manual(
 
 def _write_sidecar(result: ManualResult, category: str | None) -> None:
     """Write manual.json next to the accepted PDF; failure never changes the outcome."""
+    target = Path(result.path).parent / "manual.json"  # type: ignore[arg-type]
+    tmp = target.with_name("manual.json.tmp")
     try:
         verdict = result.judge or {}
         data = {
@@ -199,12 +201,14 @@ def _write_sidecar(result: ManualResult, category: str | None) -> None:
             "found_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "trace_id": result.trace_id,
         }
-        target = Path(result.path).parent / "manual.json"  # type: ignore[arg-type]
-        tmp = target.with_name("manual.json.tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, target)
     except Exception as exc:  # noqa: BLE001
         print(f"sidecar: write failed ({exc.__class__.__name__})", file=sys.stderr)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def find_manual(

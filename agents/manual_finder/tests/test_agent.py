@@ -394,3 +394,13 @@ def test_sidecar_write_failure_keeps_outcome(env, monkeypatch, capsys):
     r = run(env, am, JudgeModel(verdict()))
     assert r.outcome == "accepted" and r.kind == "service"
     assert "sidecar: write failed (PermissionError)" in capsys.readouterr().err
+    from pathlib import Path
+
+    assert list(Path(r.path).parent.glob("*.tmp")) == []
+
+
+def test_sidecar_kind_comes_from_verdict_not_claimed_kind(env):
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL),
+                        final(kind="owner")])
+    r = run(env, am, JudgeModel(verdict(kind="service", model_match="exact")))
+    assert _sidecar(r)[0]["kind"] == "service"
