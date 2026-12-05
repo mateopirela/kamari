@@ -90,3 +90,36 @@ def test_summary_metrics(tmp_path):
 def test_precision_na_when_unverified(tmp_path):
     p = _fixture_csv(tmp_path, ["", "", "", ""])
     assert "Judge precision: n/a until verified" in summarize(p).read_text()
+
+
+def test_interrupt_keeps_rows_written_so_far(tmp_path):
+    import pytest
+
+    n = {"i": 0}
+
+    def find(*a, **k):
+        n["i"] += 1
+        if n["i"] == 3:
+            raise KeyboardInterrupt
+        return fake_find(*a, **k)
+
+    out = tmp_path / "res"
+    with pytest.raises(KeyboardInterrupt):
+        run_eval(_write_models(tmp_path), ["serpapi"], repeats=1, out_dir=out,
+                 settings=_settings(), find=find, setup=lambda *a, **k: None)
+    (csv_path,) = out.glob("results-*.csv")
+    rows = list(csv.DictReader(csv_path.open()))
+    assert len(rows) == 2
+    assert list(out.glob("summary-*.md"))
+
+
+def test_default_settings_use_package_env_file(tmp_path, monkeypatch):
+    from manual_finder import config
+    from manual_finder.eval import run_eval as mod
+
+    seen = []
+    monkeypatch.setattr(mod, "load_settings", lambda env_file=None, **k: seen.append(env_file) or _settings())
+    mod.run_eval(_write_models(tmp_path), ["serpapi"], repeats=1, out_dir=tmp_path / "r",
+                 find=fake_find, setup=lambda *a, **k: None)
+    assert seen == [config.DEFAULT_ENV_FILE]
+    assert config.DEFAULT_ENV_FILE.name == ".env" and config.DEFAULT_ENV_FILE.parent.name == "manual_finder"

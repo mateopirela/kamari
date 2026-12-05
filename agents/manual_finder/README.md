@@ -20,7 +20,34 @@ uv run python -m manual_finder BRAND MODEL
 ```
 
 The result is printed to stdout as JSON (outcome, kind, path, source_url, judge verdict,
-stats, trace_id).
+stats, trace_id). Stdout carries only that JSON; progress and library noise go to stderr.
+
+Flags (all optional; they override the environment and `.env`):
+
+- `--category CATEGORY`: product category, passed to the agent.
+- `--provider {serpapi,keenable,keenable+fetch}`: search provider. The Keenable providers
+  are phase 2 and exit with `config error: keenable is phase 2`.
+- `--agent-model MODEL`, `--judge-model MODEL`: LiteLLM model names.
+- `--env-file PATH`: env file (default: `.env` in the package root, whatever the cwd).
+
+Exit codes:
+
+| Code | Meaning |
+| ---- | ------- |
+| 0 | accepted: a manual was found and judged |
+| 1 | config error (missing key, bad provider, Keenable) |
+| 2 | usage error (argparse) |
+| 4 | not_found |
+| 5 | provider_error (search, model or agent failure) |
+
+## Deviations from the spec
+
+- `stats` has no `provider_calls` or `est_cost_usd`; derive cost from `searches` plus the
+  token counts.
+- The `judge` field holds the stage-2 verdict only. Stage 1 (code checks) is not included.
+- Stage 1 requires the full model string in the PDF text (after normalisation); there is no
+  family-prefix route. This is intentional and safer: a near miss is rejected, not accepted.
+- Rejected downloads stay under `downloads/<run>/` for inspection. Delete them manually.
 
 ## Provider eval
 

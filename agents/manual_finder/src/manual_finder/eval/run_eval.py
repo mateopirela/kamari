@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from manual_finder.agent import find_manual
-from manual_finder.config import load_settings
+from manual_finder.config import DEFAULT_ENV_FILE, load_settings
 from manual_finder.telemetry import setup_tracing
 
 # src/manual_finder/eval/run_eval.py -> package root is four levels up.
@@ -68,31 +68,34 @@ def run_eval(
 ) -> Path:
     out_dir = Path(out_dir) if out_dir is not None else DEFAULT_OUT
     out_dir.mkdir(parents=True, exist_ok=True)
-    settings = settings or load_settings()
+    settings = settings or load_settings(DEFAULT_ENV_FILE)
     models = load_models(Path(models_path))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    rows: list[dict] = []
-    for provider in providers:
-        prov_settings = replace(settings, search_provider=provider)
-        setup(prov_settings, project=f"manual-finder-eval-{provider}-{stamp}")
-        for m in models:
-            for repeat in range(1, repeats + 1):
-                try:
-                    result = find(m["brand"], m["model"], m.get("category"), prov_settings)
-                except Exception as e:  # e.g. NotImplementedError for phase-2 providers
-                    print(
-                        f"provider_error: {provider} {m['brand']} {m['model']}: "
-                        f"{type(e).__name__}: {e}",
-                        file=sys.stderr,
-                    )
-                    result = None
-                rows.append(_row(m, provider, repeat, result))
     csv_path = out_dir / f"results-{stamp}.csv"
-    with csv_path.open("w", newline="") as f:
-        w = csv.DictWriter(f, COLUMNS)
-        w.writeheader()
-        w.writerows(rows)
-    summarize(csv_path, out_dir / f"summary-{stamp}.md")
+    # Rows are flushed one by one so an interrupted run keeps what it has.
+    try:
+        with csv_path.open("w", newline="") as f:
+            w = csv.DictWriter(f, COLUMNS)
+            w.writeheader()
+            f.flush()
+            for provider in providers:
+                prov_settings = replace(settings, search_provider=provider)
+                setup(prov_settings, project=f"manual-finder-eval-{provider}-{stamp}")
+                for m in models:
+                    for repeat in range(1, repeats + 1):
+                        try:
+                            result = find(m["brand"], m["model"], m.get("category"), prov_settings)
+                        except Exception as e:  # e.g. NotImplementedError for phase-2 providers
+                            print(
+                                f"provider_error: {provider} {m['brand']} {m['model']}: "
+                                f"{type(e).__name__}: {e}",
+                                file=sys.stderr,
+                            )
+                            result = None
+                        w.writerow(_row(m, provider, repeat, result))
+                        f.flush()
+    finally:
+        summarize(csv_path, out_dir / f"summary-{stamp}.md")
     return csv_path
 
 

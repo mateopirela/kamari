@@ -8,10 +8,9 @@ import sys
 from pathlib import Path
 
 from manual_finder.agent import find_manual
-from manual_finder.config import VALID_PROVIDERS, load_settings
+from manual_finder.config import DEFAULT_ENV_FILE, VALID_PROVIDERS, load_settings
 from manual_finder.telemetry import setup_tracing
 
-_DEFAULT_ENV = Path(__file__).resolve().parents[2] / ".env"
 _EXIT = {"accepted": 0, "not_found": 4, "provider_error": 5}
 
 
@@ -25,7 +24,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--provider", choices=sorted(VALID_PROVIDERS))
     p.add_argument("--agent-model")
     p.add_argument("--judge-model")
-    p.add_argument("--env-file", type=Path, default=_DEFAULT_ENV)
+    p.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE)
     return p
 
 

@@ -28,6 +28,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+DEFAULT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 VALID_PROVIDERS = {"serpapi", "keenable", "keenable+fetch"}
 
 

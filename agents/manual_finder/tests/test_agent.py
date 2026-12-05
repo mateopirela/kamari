@@ -229,6 +229,26 @@ def test_icecat_owner_is_fallback_and_agent_runs(env, monkeypatch):
     assert r.source_url == "icecat" and r.path == str(pdf)
 
 
+def test_icecat_judge_crash_is_rejection(env, monkeypatch):
+    import manual_finder.judge as judge_mod
+
+    _, pdf = env
+    monkeypatch.setattr(agent_mod, "try_icecat", lambda *a, **k: pdf)
+    real = judge_mod.stage1
+    calls = []
+
+    def flaky(path, model):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("corrupt")
+        return real(path, model)
+
+    monkeypatch.setattr(judge_mod, "stage1", flaky)
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final("c2")])
+    r = run(env, am, JudgeModel(verdict()))
+    assert am.calls and r.outcome == "accepted" and r.source_url == PDF_URL
+
+
 def test_run_writes_nothing_to_stdout(env, capsys):
     am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
     run(env, am, JudgeModel(verdict()))
