@@ -19,6 +19,8 @@ import { field } from "./ui";
 interface Session {
   /** A live camera: a phone paired by link. */
   cameraId?: string;
+  /** Set when this browser is the camera: its publish-only token. */
+  pushToken?: string;
   pairUrl?: string;
   pairExpiresAt?: string;
   /** Or a video file, uploaded on a Percia page. `id` is set once it is ready. */
@@ -232,6 +234,151 @@ function LiveVideo({ cameraId }: { cameraId: string }) {
   );
 }
 
+type PublishState = "starting" | "connecting" | "live" | "failed";
+
+/**
+ * This device's own camera, sent live to a Percia push camera from inside the
+ * app. The handshake goes through our server; the video goes straight to
+ * Percia. Stops when the component unmounts.
+ */
+function Publisher({ token }: { token: string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<PublishState>("starting");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    let stream: MediaStream | undefined;
+    let beat: ReturnType<typeof setInterval> | undefined;
+    let wake: { release: () => Promise<void> } | undefined;
+    const pc = new RTCPeerConnection();
+    const fail = (why: string) => {
+      if (cancelled) return;
+      setState("failed");
+      setMessage(why);
+    };
+
+    (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          // The back camera, where the device has one.
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        });
+      } catch {
+        return fail("Camera access is blocked. Allow the camera for this site, then try again.");
+      }
+      if (cancelled) return stream.getTracks().forEach((t) => t.stop());
+      if (video.current) video.current.srcObject = stream;
+      setState("connecting");
+
+      const transceiver = pc.addTransceiver(stream.getVideoTracks()[0], {
+        direction: "sendonly",
+        streams: [stream],
+      });
+      // Percia takes H.264 only. Browsers differ on which list this call wants.
+      const isH264 = (c: { mimeType: string }) => c.mimeType.toLowerCase() === "video/h264";
+      const lists = [
+        RTCRtpSender.getCapabilities?.("video")?.codecs ?? [],
+        RTCRtpReceiver.getCapabilities?.("video")?.codecs ?? [],
+      ];
+      if (!lists.some((l) => l.some(isH264)))
+        return fail("This browser can't send the video format Percia needs (H.264).");
+      for (const codecs of lists) {
+        try {
+          transceiver.setCodecPreferences(codecs.filter(isH264));
+          break;
+        } catch {
+          // Try the other list.
+        }
+      }
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected" && !cancelled) setState("live");
+        if (pc.connectionState === "failed") fail("The video connection dropped.");
+      };
+      await pc.setLocalDescription(await pc.createOffer());
+      // One offer, no trickle: wait for the ICE candidates to be in it.
+      await new Promise<void>((resolve) => {
+        if (pc.iceGatheringState === "complete") return resolve();
+        const timer = setTimeout(resolve, 2000);
+        pc.addEventListener("icegatheringstatechange", () => {
+          if (pc.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      if (cancelled) return;
+
+      const r = await api<{ sdp: string }>("/push/publish", {
+        method: "POST",
+        body: { token, sdp: pc.localDescription?.sdp },
+      });
+      if (cancelled) return;
+      if (!r.ok) return fail(r.message || "The camera couldn't connect to Percia.");
+      await pc.setRemoteDescription({ type: "answer", sdp: r.data.sdp });
+
+      const ping = () => api("/push/beat", { method: "POST", body: { token } });
+      ping();
+      beat = setInterval(ping, 20_000);
+      // Keep the screen on while filming, where the browser allows it.
+      wake = await (
+        navigator as Navigator & {
+          wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+        }
+      ).wakeLock
+        ?.request("screen")
+        .catch(() => undefined);
+    })().catch(() => fail("The camera couldn't start."));
+
+    return () => {
+      cancelled = true;
+      if (beat) clearInterval(beat);
+      wake?.release().catch(() => {});
+      pc.close();
+      stream?.getTracks().forEach((t) => t.stop());
+      api("/push/beat", { method: "POST", body: { token, stopped: true } });
+    };
+  }, [token, attempt]);
+
+  return (
+    <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-zinc-900">
+      <video
+        ref={video}
+        autoPlay
+        muted
+        playsInline
+        aria-label="This device's camera"
+        className="size-full object-contain"
+      />
+      {state !== "failed" && (
+        <span className="absolute left-2 top-2 inline-flex items-center gap-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-medium text-white">
+          <span
+            className={`size-1.5 rounded-full ${state === "live" ? "bg-red-500" : "animate-pulse bg-zinc-400"}`}
+          />
+          {state === "live" ? "Live" : state === "connecting" ? "Connecting…" : "Starting camera…"}
+        </span>
+      )}
+      {state === "failed" && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-900/90 p-4 text-center text-xs text-zinc-200">
+          <p>{message}</p>
+          <button
+            onClick={() => {
+              setState("starting");
+              setAttempt((n) => n + 1);
+            }}
+            className="rounded-md border border-zinc-600 px-2.5 py-1 hover:bg-zinc-800"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * The technician's phone as a live camera on a repair, or a video they
  * upload. Percia watches it for one thing described in plain words and reports each time it sees
@@ -396,6 +543,25 @@ export function LiveCamera({
     });
   };
 
+  /** Film with this device, inside the app. */
+  const startHere = async () => {
+    setBusy(true);
+    setError("");
+    const r = await api<{ id: string; token: string }>("/push", {
+      method: "POST",
+      body: { name: `${repair.id} ${repair.device}` },
+    });
+    setBusy(false);
+    if (!r.ok)
+      return setError(
+        r.status === 503
+          ? "Percia isn't set up on this server yet: PERCIA_API_KEY is missing."
+          : r.message || "The camera couldn't be created.",
+      );
+    setCamera("waiting");
+    save({ cameraId: r.data.id, pushToken: r.data.token, seen: [] });
+  };
+
   const startUpload = async () => {
     setBusy(true);
     setError("");
@@ -525,17 +691,25 @@ export function LiveCamera({
           <Video size={20} />
         </span>
         <p className="max-w-sm text-sm text-zinc-500">
-          Point a phone at the {repair.device}, or upload a video of it, and
-          tell Percia what to look for. It reports each time it sees it.
+          Film the {repair.device} and tell Percia what to look for. It
+          reports each time it sees it.
         </p>
         <div className="flex flex-wrap justify-center gap-2">
           <button
-            onClick={start}
+            onClick={startHere}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
           >
             <Camera size={15} />
-            Start camera
+            Film with this device
+          </button>
+          <button
+            onClick={start}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-40"
+          >
+            <Video size={15} />
+            Use another device
           </button>
           <button
             onClick={startUpload}
@@ -584,6 +758,21 @@ export function LiveCamera({
             </>
           )}
         </div>
+      ) : session.pushToken ? (
+        <>
+          <Publisher key={session.pushToken} token={session.pushToken} />
+          {!paired && (
+            <p className="text-center text-xs text-zinc-500">
+              Waiting for Percia to receive the video…
+            </p>
+          )}
+          {camera === "offline" && (
+            <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              Percia stopped receiving video. Keep this screen open; it
+              reconnects when you tap Try again on the preview.
+            </p>
+          )}
+        </>
       ) : !paired ? (
         <div className="flex flex-col items-center gap-3 rounded-lg border border-zinc-200 bg-white p-4 text-center">
           {expired ? (

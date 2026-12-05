@@ -87,3 +87,29 @@ export const fail = (r: { status: number; body: Json }) =>
     },
     { status: r.status },
   );
+
+/** A push camera's publish-only token, as Percia issues it. */
+export const validCameraToken = (t: unknown): t is string =>
+  typeof t === "string" && /^pc_[A-Za-z0-9_-]{8,200}$/.test(t);
+
+/**
+ * Call one of Percia's camera-side routes (`/cam/...`), which authenticate
+ * with the camera's own token instead of the API key. Never throws.
+ */
+export async function perciaCam(
+  path: string,
+  token: string,
+  method = "GET",
+): Promise<{ status: number; body: Json }> {
+  try {
+    const res = await fetch(`${BASE}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    const data = (await res.json().catch(() => ({}))) as Json;
+    return { status: res.status, body: data };
+  } catch {
+    return UNREACHABLE;
+  }
+}
