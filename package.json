@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:technician-bridge": "node --experimental-strip-types --test tests/technician-agent.test.mts"
   },
   "dependencies": {
     "@anthropic-ai/bedrock-sdk": "^1.2.1",

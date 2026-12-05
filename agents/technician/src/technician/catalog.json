@@ -1,0 +1,47 @@
+[
+  {
+    "filename": "FM-2424E_spm.pdf",
+    "manual_key": "FM-2424E",
+    "brand": "Frymaster",
+    "models": ["1824E", "2424E"],
+    "title": "Flatbottom Series Electric Fryers Service & Parts Manual",
+    "coverage_note": "Cover: Models 1824E, 2424E and Combinations",
+    "doc_kind": "service_parts"
+  },
+  {
+    "filename": "HOS-CF1B-FGY-CF1B-FS-CF1B-FSL-CF1B-HS_sm.pdf",
+    "manual_key": "HOS-CF1B-FGY-CF1B-FS-CF1B-FSL-CF1B-HS",
+    "brand": "Hoshizaki",
+    "models": ["CF1B-FGY", "CF1B-FS", "CF1B-FSL", "CF1B-HS"],
+    "title": "73183 Reach-In B-Series Service Manual",
+    "coverage_note": "Model coverage in specifications/wiring sections VIII-IX; control variant must be checked",
+    "doc_kind": "service"
+  },
+  {
+    "filename": "ICE-ICE0250-ICE2100_sm.pdf",
+    "manual_key": "ICE-ICE0250-ICE2100",
+    "brand": "Ice-O-Matic",
+    "models": ["ICE0500HA5"],
+    "title": "11-1000 ICE Series Service and Installation Manual",
+    "coverage_note": "Cover ICE0250 through ICE2100; ICE0500*A5 specification row on printed I2 explicitly covers H half-cube variant",
+    "doc_kind": "service"
+  },
+  {
+    "filename": "MCHF-EC402s_spm.pdf",
+    "manual_key": "MCHF-EC402s",
+    "brand": "Merrychef",
+    "models": ["EC402s"],
+    "title": "EC402s US Service & Parts Manual Issue 5",
+    "coverage_note": "Cover: EC402s US V2 serial 000745-001199, V3 serial 001200 onwards",
+    "doc_kind": "service_parts"
+  },
+  {
+    "filename": "TBC-G5_spm.pdf",
+    "manual_key": "TBC-G5",
+    "brand": "TurboChef",
+    "models": ["G5"],
+    "title": "G5 Rapid Cook Oven Service Manual",
+    "coverage_note": "Cover: TurboChef G5",
+    "doc_kind": "service_parts"
+  }
+]
