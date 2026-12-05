@@ -5,7 +5,7 @@ import logging
 
 from celery import chain
 
-from manual_ingest import db, metadata, pipeline
+from manual_ingest import db, metadata, pipeline, store
 from manual_ingest.celery_app import app
 from manual_ingest.config import Settings, load_settings
 from manual_ingest.constants import MAX_TRANSIENT_RETRIES
@@ -35,7 +35,18 @@ def make_llm(settings: Settings):
     return metadata.make_llm(settings) if settings.openai_api_key else None
 
 
-def _run(step, doc_id: int, *, embedder: bool = False, llm: bool = False) -> None:
+def _fail(conn, doc_id: int, error: str) -> None:
+    conn.rollback()
+    store.fail(conn, doc_id, "failed", error)
+
+
+def _run(step, doc_id: int, *, embedder: bool = False, llm: bool = False,
+         can_retry: bool = False) -> None:
+    """Run one step on a fresh connection; no failure may leave the document stuck.
+
+    A transient embed error propagates to Celery's autoretry while `can_retry`; once retries
+    are exhausted, or for any unexpected exception, the document is marked failed.
+    """
     settings = get_settings()
     conn = db.connect(settings.database_url)
     try:
@@ -44,6 +55,14 @@ def _run(step, doc_id: int, *, embedder: bool = False, llm: bool = False) -> Non
             embedder=make_embedder(settings) if embedder else None,
             llm=make_llm(settings) if llm else None,
         )
+    except TransientEmbedError:
+        if can_retry:
+            raise
+        log.error("doc %s: transient embed errors exhausted retries", doc_id)
+        _fail(conn, doc_id, "embed_transient_exhausted")
+    except Exception as exc:
+        log.error("doc %s: unexpected %s in %s", doc_id, type(exc).__name__, step.__name__)
+        _fail(conn, doc_id, f"unexpected:{type(exc).__name__}")
     finally:
         conn.close()
 
@@ -84,6 +103,7 @@ def chunk_document(doc_id: int) -> None:
 
 
 @app.task(
+    bind=True,
     name="embed_chunks",
     autoretry_for=(TransientEmbedError,),
     retry_backoff=True,
@@ -91,8 +111,9 @@ def chunk_document(doc_id: int) -> None:
     max_retries=MAX_TRANSIENT_RETRIES,
     rate_limit=load_settings().embed_rate_limit,
 )
-def embed_chunks(doc_id: int) -> None:
-    _run(pipeline.embed_step, doc_id, embedder=True)
+def embed_chunks(self, doc_id: int) -> None:
+    _run(pipeline.embed_step, doc_id, embedder=True,
+         can_retry=self.request.retries < self.max_retries)
 
 
 @app.task(name="publish_index")

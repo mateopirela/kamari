@@ -235,3 +235,56 @@ def test_app_configuration():
     assert app.conf.beat_schedule["scan-inbox"]["schedule"] == 30.0
     assert tasks.embed_chunks.max_retries == 5
     assert tasks.embed_chunks.autoretry_for == (TransientEmbedError,)
+
+
+def test_transient_retries_exhausted_fails_document(env, monkeypatch):
+    db, inbox, fake, _ = env
+
+    class AlwaysDown:
+        model = fake.model
+        dim = fake.dim
+        calls = 0
+
+        def embed(self, texts):
+            AlwaysDown.calls += 1
+            raise TransientEmbedError("down")
+
+    monkeypatch.setattr(tasks, "make_embedder", lambda s: AlwaysDown())
+    _put(inbox / "FM-2424E_spm.pdf", _manual_pages())
+    (doc_id,) = tasks.scan_inbox.delay().get()
+    doc = _status(db, doc_id)
+    assert doc["status"] == "failed" and doc["error"] == "embed_transient_exhausted"
+    assert AlwaysDown.calls == 6  # first attempt + 5 retries
+
+
+def test_unexpected_exception_fails_document(env, monkeypatch):
+    db, inbox, _, _ = env
+
+    def boom(*a, **k):
+        raise KeyError("x")
+
+    monkeypatch.setattr(pipeline, "publish_step", boom)
+    _put(inbox / "FM-2424E_spm.pdf", _manual_pages())
+    (doc_id,) = tasks.scan_inbox.delay().get()
+    doc = _status(db, doc_id)
+    assert doc["status"] == "failed" and doc["error"] == "unexpected:KeyError"
+
+
+def test_embed_step_survives_torn_embeddings_line(env):
+    db, inbox, fake, settings = env
+    _put(inbox / "FM-2424E_spm.pdf", _manual_pages())
+    (doc_id,) = pipeline.scan(db, settings)
+    pipeline.parse_step(db, settings, doc_id)
+    pipeline.ocr_step(db, settings, doc_id)
+    pipeline.chunk_step(db, settings, doc_id)
+    wd = pipeline._workdir(settings, _status(db, doc_id))
+    total = len(pipeline.read_jsonl(wd.chunks))
+    pipeline.write_jsonl(wd.embeddings, [{"ordinal": 0, "vector": fake._vector("a")}])
+    with open(wd.embeddings, "a") as f:
+        f.write('{"ordinal": 1, "vector": [0.1, 0.')  # killed mid-append
+    pipeline.embed_step(db, settings, doc_id, embedder=fake)
+    rows = pipeline.read_jsonl(wd.embeddings)  # raises if any torn line remains
+    assert sorted(r["ordinal"] for r in rows) == list(range(total))
+    assert len(fake.texts_embedded) == total - 1
+    pipeline.publish_step(db, settings, doc_id, embedder=fake)
+    assert _status(db, doc_id)["status"] == "indexed"

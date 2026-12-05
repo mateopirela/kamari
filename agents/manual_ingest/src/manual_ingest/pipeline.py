@@ -5,6 +5,7 @@ document is not at the right stage, so the step does nothing) and releases it on
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -233,6 +234,27 @@ def _expire_lease(conn: psycopg.Connection, doc_id: int) -> None:
     conn.commit()
 
 
+def _read_embeddings(path: Path, doc_id: int) -> tuple[list[dict], bool]:
+    """Valid rows of embeddings.jsonl; a torn line (killed mid-append) is skipped with a warning."""
+    if not path.exists():
+        return [], False
+    rows: list[dict] = []
+    torn = False
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                row["ordinal"], row["vector"]  # noqa: B018  (shape check)
+            except (ValueError, KeyError, TypeError):
+                log.warning("doc %s: skipping unparseable line %d of %s", doc_id, n, path.name)
+                torn = True
+                continue
+            rows.append(row)
+    return rows, torn
+
+
 def embed_step(conn: psycopg.Connection, settings: Settings, doc_id: int, *,
                embedder: Embedder | None = None, llm: Callable[[str], str] | None = None) -> None:
     """Embed missing chunks batch by batch; raises TransientEmbedError for Celery to retry."""
@@ -243,7 +265,10 @@ def embed_step(conn: psycopg.Connection, settings: Settings, doc_id: int, *,
     doc = store.get_document(conn, doc_id)
     wd = _workdir(settings, doc)
     chunks = [Chunk.from_dict(d) for d in read_jsonl(wd.chunks)]
-    done = {d["ordinal"] for d in read_jsonl(wd.embeddings)} if wd.embeddings.exists() else set()
+    rows, torn = _read_embeddings(wd.embeddings, doc_id)
+    if torn:
+        write_jsonl(wd.embeddings, rows)
+    done = {d["ordinal"] for d in rows}
     todo = [c for c in chunks if c.ordinal not in done]
     pos = 0
     for batch in batched([c.text for c in todo], constants.EMBED_BATCH):
@@ -269,7 +294,7 @@ def publish_step(conn: psycopg.Connection, settings: Settings, doc_id: int, *,
     doc = store.get_document(conn, doc_id)
     wd = _workdir(settings, doc)
     chunks = [Chunk.from_dict(d) for d in read_jsonl(wd.chunks)]
-    by_ordinal = {d["ordinal"]: d["vector"] for d in read_jsonl(wd.embeddings)}
+    by_ordinal = {d["ordinal"]: d["vector"] for d in _read_embeddings(wd.embeddings, doc_id)[0]}
     vectors = [by_ordinal[c.ordinal] for c in chunks]
     result = store.publish(
         conn, doc_id, chunks, vectors, pipeline_version=constants.PIPELINE_VERSION,
