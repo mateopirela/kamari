@@ -161,3 +161,73 @@ def test_telemetry_instruments_celery_with_endpoint(env, monkeypatch):
 
 def test_reaper_is_scheduled():
     assert celery_app.app.conf.beat_schedule["reap-stale"]["task"] == "reap_stale"
+
+
+def _mixed_docs(db, env):
+    indexed = _ingest_one(env)
+    sha = _status(db, indexed)["sha256"]
+    ids = {}
+    for tag, status, err in (("a", "superseded", None), ("b", "failed", "corrupt")):
+        doc_id = store.insert_document(
+            db, sha256=tag * 64, path=f"/{tag}.pdf", manual_key=f"k-{tag}", brand_code="FM",
+            brand=None, doc_kind="service", kind_family="service", language=None,
+            source_url=None, metadata_source="filename",
+        )
+        db.execute("UPDATE documents SET status = %s, error = %s WHERE id = %s",
+                   (status, err, doc_id))
+        ids[status] = doc_id
+    db.commit()
+    return indexed, ids, sha
+
+
+def _assert_untouched(db, ids):
+    for status, doc_id in ids.items():
+        doc = _status(db, doc_id)
+        assert doc["status"] == status
+        n = db.execute("SELECT count(*) FROM chunks WHERE document_id = %s", (doc_id,)).fetchone()[0]
+        db.commit()
+        assert n == 0
+    assert _status(db, ids["failed"])["error"] == "corrupt"
+
+
+def test_confirm_brand_only_reindexes_indexed_docs(env):
+    db, _, _, _ = env
+    indexed, ids, _ = _mixed_docs(db, env)
+    before = _status(db, indexed)["active_version"]
+    assert cli.main(["brands", "--confirm", "FM", "Frymaster Co"]) == 0
+    _assert_untouched(db, ids)
+    for doc_id in ids.values():
+        assert _status(db, doc_id)["brand"] == "Frymaster Co"
+    doc = _status(db, indexed)
+    assert doc["status"] == "indexed" and doc["active_version"] > before
+
+
+def test_reindex_all_only_touches_indexed_docs(env):
+    db, _, _, _ = env
+    indexed, ids, _ = _mixed_docs(db, env)
+    before = _status(db, indexed)["active_version"]
+    assert cli.main(["reindex", "--all"]) == 0
+    _assert_untouched(db, ids)
+    assert _status(db, indexed)["active_version"] > before
+
+
+def test_reset_for_reindex_ignores_non_indexed(env):
+    db, _, _, settings = env
+    _, ids, _ = _mixed_docs(db, env)
+    for doc_id in ids.values():
+        assert pipeline.reset_for_reindex(db, settings, doc_id) is False
+    _assert_untouched(db, ids)
+
+
+def test_reindex_and_retry_reset_attempts(env):
+    db, _, _, settings = env
+    doc_id = _ingest_one(env)
+    db.execute("UPDATE documents SET attempts = 15 WHERE id = %s", (doc_id,))
+    db.commit()
+    assert pipeline.reset_for_reindex(db, settings, doc_id) is True
+    assert _status(db, doc_id)["attempts"] == 0
+    store.fail(db, doc_id, "failed", "x")
+    db.execute("UPDATE documents SET attempts = 15 WHERE id = %s", (doc_id,))
+    db.commit()
+    assert cli.main(["retry", _status(db, doc_id)["sha256"][:12]]) == 0
+    assert _status(db, doc_id)["attempts"] < 15  # reset to 0, then this run's claims

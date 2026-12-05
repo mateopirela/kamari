@@ -12,10 +12,14 @@ def _connect(settings):
     return tasks.db.connect(settings.database_url)
 
 
-def _enqueue_reindex(conn, settings, ids: list[int]) -> None:
+def _enqueue_reindex(conn, settings, ids: list[int]) -> int:
+    """Reindex the indexed documents among `ids`; return how many were enqueued."""
+    n = 0
     for doc_id in ids:
-        pipeline.reset_for_reindex(conn, settings, doc_id)
-        tasks.ingest_document.delay(doc_id, start_at="chunking")
+        if pipeline.reset_for_reindex(conn, settings, doc_id):
+            tasks.ingest_document.delay(doc_id, start_at="chunking")
+            n += 1
+    return n
 
 
 def cmd_status(args, conn, settings) -> int:
@@ -46,7 +50,7 @@ def cmd_retry(args, conn, settings) -> int:
               file=sys.stderr)
         return 1
     conn.execute(
-        "UPDATE documents SET status = 'queued', lease_until = NULL, error = NULL, "
+        "UPDATE documents SET status = 'queued', lease_until = NULL, error = NULL, attempts = 0, "
         "updated_at = now() WHERE id = %s",
         (doc_id,),
     )
@@ -63,8 +67,8 @@ def cmd_reindex(args, conn, settings) -> int:
         ids = [r[0] for r in rows]
     else:
         ids = store.documents_for_reindex(conn, constants.PIPELINE_VERSION)
-    _enqueue_reindex(conn, settings, ids)
-    print(f"reindexing {len(ids)} document(s)")
+    n = _enqueue_reindex(conn, settings, ids)
+    print(f"reindexing {n} document(s)")
     return 0
 
 
@@ -74,8 +78,8 @@ def cmd_brands(args, conn, settings) -> int:
         ids = store.confirm_brand(conn, code, name)
         for doc_id in ids:
             store.set_brand(conn, doc_id, name)
-        _enqueue_reindex(conn, settings, ids)
-        print(f"confirmed {code} = {name}; reindexing {len(ids)} document(s)")
+        n = _enqueue_reindex(conn, settings, ids)
+        print(f"confirmed {code} = {name}; reindexing {n} document(s)")
         return 0
     rows = conn.execute("SELECT code, name, status FROM brand_codes ORDER BY code").fetchall()
     conn.commit()

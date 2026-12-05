@@ -315,18 +315,23 @@ STEP_FUNCS = {
 
 # ---------------------------------------------------------------- reindex
 
-def reset_for_reindex(conn: psycopg.Connection, settings: Settings, doc_id: int) -> None:
-    """Drop chunk and embedding artifacts, keep parse/OCR output, and rewind to `ocr`.
+def reset_for_reindex(conn: psycopg.Connection, settings: Settings, doc_id: int) -> bool:
+    """Rewind an `indexed` document to `ocr`, dropping chunk and embedding artifacts.
 
-    The caller then enqueues the document at `chunking`. Published chunks stay searchable
-    meanwhile because search filters on `active_version`, not on status.
+    Parse/OCR output is kept. Returns False, touching nothing, for any other status. The
+    caller then enqueues the document at `chunking`. Published chunks stay searchable
+    meanwhile because search filters on `active_version`, not on status. `attempts` is
+    reset because the reaper cap counts lifetime claims.
     """
-    doc = store.get_document(conn, doc_id)
-    wd = _workdir(settings, doc)
+    row = conn.execute(
+        "UPDATE documents SET status = 'ocr', lease_until = NULL, attempts = 0, "
+        "updated_at = now() WHERE id = %s AND status = 'indexed' RETURNING sha256",
+        (doc_id,),
+    ).fetchone()
+    conn.commit()
+    if row is None:
+        return False
+    wd = WorkDir(settings.work_dir, row[0])
     for path in (wd.chunks, wd.embeddings):
         path.unlink(missing_ok=True)
-    conn.execute(
-        "UPDATE documents SET status = 'ocr', lease_until = NULL, updated_at = now() WHERE id = %s",
-        (doc_id,),
-    )
-    conn.commit()
+    return True
