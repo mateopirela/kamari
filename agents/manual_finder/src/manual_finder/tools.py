@@ -56,6 +56,7 @@ class RunState:
     download_attempts: int = 0
     search_keys: set[str] = field(default_factory=set)
     judge_errors: int = 0
+    fetches: int = 0
 
 
 def query_key(query: str) -> str:
@@ -165,6 +166,7 @@ class FetchPageTool(Tool):
         self._state = state
 
     def forward(self, url: str) -> str:
+        self._state.fetches += 1
         try:
             resp = request_with_retries("GET", url)
             if not resp.ok:
