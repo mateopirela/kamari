@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import pytest
+import requests
 import responses
 
 from manual_finder.config import load_settings
@@ -47,6 +48,31 @@ def test_serpapi_error_payload_raises():
     with pytest.raises(SearchError) as exc:
         SerpApiProvider(KEY).search("q")
     assert KEY not in str(exc.value)
+
+
+@responses.activate
+def test_serpapi_connection_error_does_not_leak_key():
+    responses.get(URL, body=requests.ConnectionError(f"failed for {URL}?api_key={KEY}"))
+    with patch("manual_finder.http.time.sleep"):
+        with pytest.raises(SearchError) as exc:
+            SerpApiProvider(KEY).search("q")
+    assert KEY not in str(exc.value)
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
+
+
+@responses.activate
+def test_serpapi_error_text_scrubbed_and_malformed_results():
+    responses.get(URL, json={"error": f"bad key {KEY}"})
+    with pytest.raises(SearchError) as exc:
+        SerpApiProvider(KEY).search("q")
+    assert KEY not in str(exc.value)
+
+    responses.replace(responses.GET, URL, json={"organic_results": "nope"})
+    with pytest.raises(SearchError):
+        SerpApiProvider(KEY).search("q")
+
+    responses.replace(responses.GET, URL, json={"organic_results": ["x", {"title": "A", "link": "https://a"}]})
+    assert [h.url for h in SerpApiProvider(KEY).search("q")] == ["https://a"]
 
 
 def test_keenable_not_implemented():

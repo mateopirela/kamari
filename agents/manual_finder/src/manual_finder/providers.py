@@ -49,17 +49,21 @@ class SerpApiProvider:
         if not isinstance(payload, dict):
             raise SearchError(f"SerpAPI returned unexpected payload (HTTP {response.status_code})")
         if payload.get("error"):
-            raise SearchError(f"SerpAPI error: {payload['error']}")
+            message = str(payload["error"]).replace(self._api_key, "***")
+            raise SearchError(f"SerpAPI error: {message}")
         if not response.ok:
             raise SearchError(f"SerpAPI HTTP {response.status_code}")
+        results = payload.get("organic_results", [])
+        if not isinstance(results, list):
+            raise SearchError("SerpAPI returned malformed organic_results")
         return [
             SearchHit(
                 title=r.get("title", ""),
                 url=r.get("link", ""),
                 snippet=r.get("snippet", ""),
             )
-            for r in payload.get("organic_results", [])
-            if r.get("link")
+            for r in results
+            if isinstance(r, dict) and r.get("link")
         ]
 
 
