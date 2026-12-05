@@ -293,3 +293,67 @@ def test_parallel_searches_respect_budget(state):
     [th.join() for th in threads]
     assert len(state.searches) == 8
     assert sum(1 for o in outs if o.startswith("ERROR: search budget")) == 12
+
+
+def _redirect(src, dst, status=302):
+    responses.add(responses.GET, src, status=status, headers={"Location": dst})
+
+
+def _called(url):
+    return [c for c in responses.calls if c.request.url == url]
+
+
+@responses.activate
+def test_fetch_blocks_redirect_to_metadata(state):
+    meta = "http://169.254.169.254/latest/meta-data"
+    _redirect("https://a.example/r", meta)
+    responses.add(responses.GET, meta, body="secret", content_type="text/plain")
+    out = by_name(FakeProvider(), state)["fetch_page"]("https://a.example/r")
+    assert out == "ERROR: blocked address"
+    assert not _called(meta)
+
+
+@responses.activate
+def test_download_blocks_redirect_to_metadata(state):
+    meta = "http://169.254.169.254/latest/meta-data"
+    _redirect("https://a.example/r.pdf", meta)
+    responses.add(responses.GET, meta, body=b"%PDF-1.4 secret", content_type="application/pdf")
+    out = by_name(FakeProvider(), state)["download_pdf"]("https://a.example/r.pdf")
+    assert out == "ERROR: blocked address"
+    assert not _called(meta)
+    assert not list(state.run_dir.rglob("*.pdf")) if state.run_dir.exists() else True
+
+
+@responses.activate
+def test_fetch_follows_public_redirect(state):
+    _redirect("https://a.example/r", "https://b.example/page")
+    responses.add(responses.GET, "https://b.example/page", body="<p>hello there</p>", content_type="text/html")
+    out = by_name(FakeProvider(), state)["fetch_page"]("https://a.example/r")
+    assert "hello there" in out
+
+
+@responses.activate
+def test_download_follows_public_redirect_and_keeps_original_url(state, make_pdf):
+    pdf = make_pdf(["True T-49 service manual page"] * 5)
+    _redirect("https://a.example/r.pdf", "https://b.example/real.pdf", status=301)
+    responses.add(responses.GET, "https://b.example/real.pdf", body=pdf.read_bytes(), content_type="application/pdf")
+    out = by_name(FakeProvider(), state)["download_pdf"]("https://a.example/r.pdf")
+    assert out.startswith("candidate_id=c1 pages=5")
+    assert state.candidates["c1"].url == "https://a.example/r.pdf"
+
+
+@responses.activate
+def test_redirect_loop_is_capped(state):
+    _redirect("https://a.example/a", "https://a.example/b")
+    _redirect("https://a.example/b", "https://a.example/a")
+    t = by_name(FakeProvider(), state)
+    assert t["fetch_page"]("https://a.example/a") == "ERROR: too many redirects"
+    assert t["download_pdf"]("https://a.example/a") == "ERROR: too many redirects"
+
+
+@responses.activate
+def test_relative_redirect_resolves_against_current_url(state):
+    _redirect("https://a.example/dir/start", "../other/page")
+    responses.add(responses.GET, "https://a.example/other/page", body="<p>relative ok</p>", content_type="text/html")
+    out = by_name(FakeProvider(), state)["fetch_page"]("https://a.example/dir/start")
+    assert "relative ok" in out

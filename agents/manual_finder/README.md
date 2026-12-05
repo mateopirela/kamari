@@ -58,6 +58,8 @@ Exit codes:
   family-wide service manual apart (`judge.model_match == "family"`). `family_only` (a
   manual for a different specific model) is still rejected.
 - Rejected downloads stay under `downloads/<run>/` for inspection. Delete them manually.
+- Known limitation: redirects are re-validated against the private-address block on every
+  hop (max 5), but DNS rebinding between the check and the connection is not prevented.
 
 ## Provider eval
 
