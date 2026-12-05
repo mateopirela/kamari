@@ -1,4 +1,5 @@
 import type { ChatMessage, KnowledgeDoc, Repair } from "./data";
+import { authHeader } from "./backend";
 import { DOC_KIND_LABEL } from "./data";
 
 export interface AgentRequest {
@@ -54,23 +55,10 @@ export function searchKnowledge(
     .map((x) => x.doc);
 }
 
-/**
- * Integration point for the repair agent.
- *
- * Today this only looks things up in the knowledge base; it does not reason
- * about the fault or look at the photos. Replace the body with a call to the
- * real agent: the workspace only depends on AgentRequest and AgentReply.
- */
-export async function askAgent(req: AgentRequest): Promise<AgentReply> {
-  await new Promise((r) => setTimeout(r, 500));
+/** Knowledge-base lookup only: what the agent falls back to when the model can't answer. */
+function lookup(req: AgentRequest, why: string): AgentReply {
   const found = searchKnowledge(req.docs, req.repair, req.question);
-  const parts: string[] = [];
-
-  if (req.images.length)
-    parts.push(
-      `Got your ${req.images.length === 1 ? "photo" : `${req.images.length} photos`} and saved ${req.images.length === 1 ? "it" : "them"} to this repair.`,
-    );
-
+  const parts: string[] = [why];
   if (found.length) {
     parts.push(
       `In the knowledge base, these look relevant to the ${req.repair.device}:\n` +
@@ -81,9 +69,42 @@ export async function askAgent(req: AgentRequest): Promise<AgentReply> {
   } else {
     parts.push("Nothing in the knowledge base matches this repair yet.");
   }
-
-  parts.push(
-    "The reasoning agent isn't connected yet, so this is a knowledge-base lookup only. I can't diagnose the fault or read photos.",
-  );
   return { text: parts.join("\n\n"), sources: found.map((d) => d.id) };
+}
+
+/**
+ * Asks the repair agent (Claude, through /api/agent) about one repair. The
+ * server reads the repair, its notes, the knowledge base and the earlier turns
+ * itself; the browser sends only the new message and its photos.
+ *
+ * If the model can't answer, the reply is a plain knowledge-base lookup that
+ * says so, so the technician is never left with nothing.
+ */
+export async function askAgent(req: AgentRequest): Promise<AgentReply> {
+  try {
+    const res = await fetch("/api/agent", {
+      method: "POST",
+      headers: { ...(await authHeader()), "content-type": "application/json" },
+      body: JSON.stringify({
+        repairId: req.repair.id,
+        question: req.question,
+        images: req.images,
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      text?: string;
+      sources?: string[];
+      error?: { code?: string; message?: string };
+    };
+    if (res.ok && body.text) return { text: body.text, sources: body.sources ?? [] };
+    if (body.error?.code === "refused") return { text: body.error.message ?? "", sources: [] };
+    return lookup(
+      req,
+      body.error?.code === "model_unavailable"
+        ? "The AI agent isn't switched on for this workspace yet, so here is what the knowledge base has."
+        : "The AI agent couldn't answer just now, so here is what the knowledge base has.",
+    );
+  } catch {
+    return lookup(req, "The AI agent couldn't be reached, so here is what the knowledge base has.");
+  }
 }

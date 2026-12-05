@@ -7,7 +7,20 @@
         "auth": {
           "appName": "Kamari",
           "emailAndPassword": { "enabled": false },
-          "plugins": { "magicLink": { "enabled": true } }
+          "plugins": { "magicLink": { "enabled": true } },
+          // Same Gmail sender as preview. Production has its own copies of the
+          // two secrets: run scripts/set-production-secrets.sh before deploying.
+          "platform": {
+            "customEmail": {
+              "smtp": {
+                "host": "smtp.gmail.com",
+                "port": 587,
+                "username": "${env:SMTP_USERNAME}",
+                "password": "${env:SMTP_PASSWORD}",
+                "from": "mateopirela08@gmail.com"
+              }
+            }
+          }
         }
       }
     },

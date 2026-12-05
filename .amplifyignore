@@ -1,0 +1,3 @@
+# Not part of the app: keep out of deploy uploads.
+reports/
+research_notes/

@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { backend } from "./backend";
+import { authHeader, backend } from "./backend";
 import {
   AVATAR_COLORS,
   DOCS,
@@ -34,8 +34,16 @@ interface Company {
 interface PhotoRow {
   id: string;
   repair_id: string;
-  data_url: string;
+  /** What an <img> shows: a short-lived S3 link, or the inline data URL of an older photo. */
+  src: string;
+  /** Stored in S3 (so `src` expires) rather than inline in the database. */
+  remote: boolean;
+  /** When `src` was obtained, epoch ms. */
+  at: number;
 }
+
+/** S3 links last an hour; ask for new ones well before that. */
+const LINK_FRESH_MS = 45 * 60 * 1000;
 
 /** What the database holds, mapped to the app's types. */
 interface Data {
@@ -171,7 +179,7 @@ const toRepair = (r: Row, photos: PhotoRow[]): Repair => ({
   technicianId: r.technician_id,
   dueDate: r.due_date,
   createdAt: r.created_at,
-  images: photos.filter((p) => p.repair_id === r.id).map((p) => p.data_url),
+  images: photos.filter((p) => p.repair_id === r.id).map((p) => p.src),
 });
 
 const toEvent = (r: Row): ActivityEvent => ({
@@ -258,18 +266,38 @@ async function fetchAll(known: PhotoRow[]): Promise<Raw> {
     b.from("docs").select("*").order("added_at", { ascending: false }),
     b.from("chat_messages").select("*").order("created_at"),
     b.from("company").select("name, owner_name").single(),
-    b.from("repair_photos").select("id, repair_id").order("created_at"),
+    b.from("repair_photos").select("id, repair_id, s3_key").order("created_at"),
   ]);
 
   const ids = ok(photoIds, "load photos") as Row[];
-  const have = new Map(known.map((p) => [p.id, p]));
-  const missing = ids.filter((p) => !have.has(p.id)).map((p) => p.id);
-  if (missing.length) {
-    const fetched = ok(
-      await b.from("repair_photos").select("id, repair_id, data_url").in("id", missing),
+  const now = Date.now();
+  const have = new Map(
+    known.filter((p) => !p.remote || now - p.at < LINK_FRESH_MS).map((p) => [p.id, p]),
+  );
+  const missing = ids.filter((p) => !have.has(p.id));
+
+  const inline = missing.filter((p) => !p.s3_key).map((p) => p.id);
+  if (inline.length) {
+    const rows = ok(
+      await b.from("repair_photos").select("id, repair_id, data_url").in("id", inline),
       "load photos",
-    ) as PhotoRow[];
-    for (const p of fetched) have.set(p.id, p);
+    ) as Row[];
+    for (const p of rows)
+      have.set(p.id, { id: p.id, repair_id: p.repair_id, src: p.data_url, remote: false, at: now });
+  }
+
+  const remote = missing.filter((p) => p.s3_key);
+  if (remote.length) {
+    const res = await fetch("/api/photos/urls", {
+      method: "POST",
+      headers: { ...(await authHeader()), "content-type": "application/json" },
+      body: JSON.stringify({ ids: remote.map((p) => p.id) }),
+    });
+    if (!res.ok) throw new SaveError("Couldn't load photos. Check your connection and try again.");
+    const { urls } = (await res.json()) as { urls: Record<string, string> };
+    for (const p of remote)
+      if (urls[p.id])
+        have.set(p.id, { id: p.id, repair_id: p.repair_id, src: urls[p.id], remote: true, at: now });
   }
 
   const byRepair: Record<string, ChatMessage[]> = {};
@@ -394,30 +422,50 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         throw new SaveError("You can only change repairs assigned to you.");
     };
 
+    /** Stores one photo in S3, or inline in the database where S3 isn't set up. */
+    const uploadPhoto = async (repairId: string, dataUrl: string) => {
+      const res = await fetch("/api/photos", {
+        method: "POST",
+        headers: { ...(await authHeader()), "content-type": "application/json" },
+        body: JSON.stringify({ repairId, dataUrl }),
+      });
+      if (res.ok) return;
+      const code = ((await res.json().catch(() => ({}))) as { error?: { code?: string } }).error?.code;
+      if (code === "not_configured") {
+        ok(
+          await backend().from("repair_photos").insert({ repair_id: repairId, data_url: dataUrl }),
+          "save the photo",
+        );
+        return;
+      }
+      throw new SaveError(
+        code === "forbidden"
+          ? "You can only add photos to repairs assigned to you."
+          : "Couldn't save the photo. Check your connection and try again.",
+      );
+    };
+
+    const removePhoto = async (photo: PhotoRow) => {
+      const res = await fetch(`/api/photos?id=${encodeURIComponent(photo.id)}`, {
+        method: "DELETE",
+        headers: await authHeader(),
+      });
+      if (!res.ok)
+        throw new SaveError(
+          res.status === 403
+            ? "Only the owner can remove photos."
+            : "Couldn't remove the photo. Check your connection and try again.",
+        );
+    };
+
     const writePhotos = async (repair: Repair, images: string[]) => {
       const mine = latest.current.raw.photos.filter((p) => p.repair_id === repair.id);
       const keep = new Set(images);
-      const removed = mine.filter((p) => !keep.has(p.data_url));
-      const had = new Set(mine.map((p) => p.data_url));
-      const added = images.filter((url) => !had.has(url));
-      if (added.length)
-        ok(
-          await backend()
-            .from("repair_photos")
-            .insert(added.map((data_url) => ({ repair_id: repair.id, data_url }))),
-          "save the photo",
-        );
-      if (removed.length)
-        ok(
-          await backend()
-            .from("repair_photos")
-            .delete()
-            .in(
-              "id",
-              removed.map((p) => p.id),
-            ),
-          "remove the photo",
-        );
+      const had = new Set(mine.map((p) => p.src));
+      // Anything not already on the repair is a new photo, still a data URL.
+      for (const dataUrl of images.filter((src) => !had.has(src)))
+        await uploadPhoto(repair.id, dataUrl);
+      for (const photo of mine.filter((p) => !keep.has(p.src))) await removePhoto(photo);
     };
 
     const find = (id: string) => latest.current.repairs.find((r) => r.id === id);
@@ -469,13 +517,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ) as Row[];
           const id = rows[0]?.id as string | undefined;
           if (!id) throw new SaveError("Only the owner can create repairs.");
-          if (images.length)
-            ok(
-              await backend()
-                .from("repair_photos")
-                .insert(images.map((data_url) => ({ repair_id: id, data_url }))),
-              "save the photos",
-            );
+          for (const dataUrl of images) await uploadPhoto(id, dataUrl);
           const tech = latest.current.raw.technicians.find(
             (t) => t.id === repair.technicianId,
           );
