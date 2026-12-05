@@ -317,3 +317,80 @@ def test_rejections_clipped_and_capped():
     assert len(out) == 10 and out[0].startswith("r5") and out[-1].startswith("r14")
     assert all(len(x) == 300 for x in out)
     assert summarize_rejections([]) == []
+
+
+# --- manual.json sidecar ---
+
+SIDECAR_KEYS = ["brand", "model", "category", "kind", "model_match", "confidence",
+                "source_url", "found_at", "trace_id"]
+
+
+def _sidecar(r):
+    from pathlib import Path
+
+    p = Path(r.path).parent / "manual.json"
+    assert p.exists()
+    return json.loads(p.read_text(encoding="utf-8")), p
+
+
+def test_sidecar_written_next_to_accepted_pdf(env):
+    import re
+
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
+    r = run(env, am, JudgeModel(verdict(confidence=0.85)))
+    data, p = _sidecar(r)
+    assert list(data) == SIDECAR_KEYS
+    assert data["brand"] == "True" and data["model"] == "T-49" and data["category"] is None
+    assert data["kind"] == "service" and data["model_match"] == "exact"
+    assert data["confidence"] == 0.85 and data["source_url"] == r.source_url == PDF_URL
+    assert data["trace_id"] == r.trace_id
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["found_at"])
+    text = p.read_text(encoding="utf-8")
+    assert text.endswith("}\n") and text.startswith('{\n  "brand"')
+    assert [x.name for x in p.parent.iterdir() if x.name.endswith(".tmp")] == []
+
+
+def test_sidecar_fallback_owner(env):
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL),
+                        final(kind="owner")])
+    r = run(env, am, JudgeModel(verdict(kind="owner")))
+    assert _sidecar(r)[0]["kind"] == "owner"
+
+
+def test_sidecar_family_service_fallback(env, make_pdf, monkeypatch):
+    fam = make_pdf(["T-Series service manual (All Models). " + LONG, LONG, LONG, LONG, LONG],
+                   name="fam.pdf")
+    data = fam.read_bytes()
+    monkeypatch.setattr("manual_finder.tools.request_with_retries", lambda *a, **k: FakeResp(data))
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
+    r = run(env, am, JudgeModel(verdict(kind="service", model_match="family")))
+    d = _sidecar(r)[0]
+    assert d["model_match"] == "family" and d["kind"] == "service"
+
+
+def test_sidecar_not_written_when_not_found(env):
+    am = ScriptedModel([call("web_search", query="q1"), final("nope")])
+    r = run(env, am, JudgeModel(verdict()))
+    assert r.outcome == "not_found"
+    tmp, _ = env
+    assert list((tmp / "dl").rglob("manual.json")) == []
+
+
+def test_sidecar_icecat_source(env, monkeypatch):
+    _, pdf = env
+    monkeypatch.setattr(agent_mod, "try_icecat", lambda *a, **k: pdf)
+    r = run(env, ScriptedModel([]), JudgeModel(verdict(kind="service")))
+    assert _sidecar(r)[0]["source_url"] == "icecat"
+
+
+def test_sidecar_write_failure_keeps_outcome(env, monkeypatch, capsys):
+    import os
+
+    def boom(*a, **k):
+        raise PermissionError("nope")
+
+    monkeypatch.setattr(os, "replace", boom)
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
+    r = run(env, am, JudgeModel(verdict()))
+    assert r.outcome == "accepted" and r.kind == "service"
+    assert "sidecar: write failed (PermissionError)" in capsys.readouterr().err

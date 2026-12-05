@@ -23,6 +23,14 @@ The result is printed to stdout as JSON (outcome, kind, path, source_url, judge 
 stats, trace_id, rejections: the last 10 judge rejection reasons, each clipped to 300
 chars, so a not_found says why candidates were refused). Stdout carries only that JSON; progress and library noise go to stderr.
 
+For every accepted outcome (including Icecat hits) a `manual.json` sidecar is written
+next to the PDF, in the same run directory. Keys, in order: `brand`, `model`, `category`
+(or null), `kind` (`service`/`owner`) and `model_match` (`exact`/`covers_model`/`family`)
+from the accepted judge verdict, `confidence`, `source_url` (`"icecat"` for Icecat),
+`found_at` (UTC, `Z`, seconds), `trace_id`. It is written atomically; if the write fails
+the outcome is unchanged and `sidecar: write failed (<ExcClass>)` goes to stderr.
+Rejected or unused downloads and not_found runs get none.
+
 Flags (all optional; they override the environment and `.env`):
 
 - `--category CATEGORY`: product category, passed to the agent.
