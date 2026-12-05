@@ -100,3 +100,41 @@ def test_extract_query_codes():
     assert extract_query_codes("error F21 on 2424E") == ["F21", "2424E"]
     assert extract_query_codes("step 3") == []
     assert extract_query_codes("part 106-2788") == ["1062788"]
+
+
+def _sibling(db, emb, n=3, **kw):
+    return _seed(db, emb, n, "HOS-CF1B-2", "HOS", "HOS", "Hoshizaki",
+                 [("CF1B-AA", "CF1B")],
+                 [Chunk(0, 1, 1, "1", ["Door"], "text", [], "Replace the door liner seal.")], **kw)
+
+
+def test_exact_on_superseded_falls_to_series(seeded, fake_embedder):
+    db, hos, _ = seeded
+    db.execute("UPDATE documents SET status='superseded' WHERE id=%s", (hos,))
+    db.commit()
+    _sibling(db, fake_embedder)
+    hits = search(db, fake_embedder, "door liner", model="CF1B-FGY")
+    assert hits
+    assert {h.match_level for h in hits} == {"series"}
+    assert {h.manual_key for h in hits} == {"HOS-CF1B-2"}
+
+
+def test_exact_on_unpublished_falls_to_series(seeded, fake_embedder):
+    db, _, _ = seeded
+    doc = store.insert_document(
+        db, sha256=f"{9:064d}", path="/in/9.pdf", manual_key="HOS-NEW", brand_code="HOS",
+        brand="Hoshizaki", doc_kind="service", kind_family="service", language="en",
+        source_url=None, metadata_source="filename")
+    store.set_models(db, doc, [ModelEntry("CF1B-ZZ", "CF1BZZ", "CF1B", "filename")])
+    hits = search(db, fake_embedder, "door liner", model="CF1B-ZZ")
+    assert hits
+    assert {h.match_level for h in hits} == {"series"}
+
+
+def test_exact_doc_kind_mismatch_falls_to_series(seeded, fake_embedder):
+    db, _, _ = seeded
+    _sibling(db, fake_embedder, kind="owner")
+    hits = search(db, fake_embedder, "door liner", model="CF1B-FGY", doc_kind="owner")
+    assert hits
+    assert {h.match_level for h in hits} == {"series"}
+    assert {h.manual_key for h in hits} == {"HOS-CF1B-2"}
