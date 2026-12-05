@@ -78,6 +78,7 @@ class _Unit:
     label: str | None
     body: str
     codes: list[str] = field(default_factory=list)
+    run: int = 0
 
 
 @dataclass
@@ -143,6 +144,7 @@ class _Builder:
         self.seq = 0
         self._para: list[_Ln] = []
         self._pending: _Ln | None = None
+        self._run = 0  # prose run id; bumped at every section change and atomic unit
 
     # ---- input -------------------------------------------------------------------------
 
@@ -159,6 +161,8 @@ class _Builder:
         return out
 
     def figure(self, page: CleanPage) -> None:
+        self._flush_para()
+        self._run += 1
         self.seq += 1
         title = (page.title or "").strip()
         rest = [l.text.strip() for l in page.lines if l.text.strip()]
@@ -167,6 +171,7 @@ class _Builder:
         kind = "wiring_diagram" if _FIGURE_WIRING.search(title) else "parts_drawing"
         body = "\n".join(([title] if title else []) + rest)
         self.units.append(_Unit(self.seq, kind, list(self.path), page.index, page.index, page.label, body))
+        self._run += 1
 
     # ---- classification ----------------------------------------------------------------
 
@@ -195,7 +200,7 @@ class _Builder:
     def _continues(self, prev: _Ln, cur: _Ln, anchor: float) -> bool:
         if cur.x0 > anchor + 1:
             return True
-        return not _blank_gap(prev, cur) and not _terminal(prev)
+        return not _blank_gap(prev, cur)
 
     # ---- section / prose ---------------------------------------------------------------
 
@@ -209,6 +214,7 @@ class _Builder:
         else:
             self.path = self.path[:-1] + [t]
         self._pending = ln
+        self._run += 1
 
     def _prose_line(self, ln: _Ln) -> None:
         if self._para and _blank_gap(self._para[-1], ln):
@@ -225,13 +231,15 @@ class _Builder:
             first = self._pending
             self._pending = None
         self.atoms.append(
-            _Unit(first.seq, "prose", list(self.path), first.page, self._para[-1].page, first.label, text)
+            _Unit(first.seq, "prose", list(self.path), first.page, self._para[-1].page, first.label, text,
+                  run=self._run)
         )
         self._para = []
 
     def _drop_pending(self) -> None:
         self._flush_para()
         self._pending = None
+        self._run += 1
 
     # ---- main loop ---------------------------------------------------------------------
 
@@ -268,9 +276,13 @@ class _Builder:
                 if mode in ("parts", "err"):
                     close()
                 self._flush_para()
+                self._run += 1
                 j = self._safety_end(lines, i)
                 self._emit_safety(lines[i:j])
                 i = j
+                continue
+            if mode in ("parts", "err") and self._is_heading(lines, i, True):
+                close()
                 continue
             if mode == "parts":
                 if _PART.search(t):
@@ -362,6 +374,7 @@ class _Builder:
         self.units.append(
             _Unit(first.seq, "safety", list(self.path), first.page, lines[-1].page, first.label, body)
         )
+        self._run += 1
 
     def _emit_procedure(self, steps: list[_Step], path: list[str]) -> None:
         title = path[-1] if path else None
@@ -382,6 +395,7 @@ class _Builder:
                 group = []
             group.append(k)
         build(group)
+        self._run += 1
 
     def _emit_parts(self, rows: list[list], hdr: _Ln) -> None:
         if not rows:
@@ -398,6 +412,7 @@ class _Builder:
                 _Unit(first.seq, "parts_table", list(self.path), first.page, group[-1][2].page,
                       first.label, body, codes)
             )
+        self._run += 1
 
     def _emit_errors(self, rows: list[list]) -> None:
         title = self.path[-1] if self.path else None
@@ -410,13 +425,14 @@ class _Builder:
                 _Unit(first.seq, "error_table", list(self.path), first.page, group[-1][2].page,
                       first.label, body, codes)
             )
+        self._run += 1
 
     # ---- prose packing -----------------------------------------------------------------
 
     def pack_prose(self) -> None:
         group: list[_Unit] = []
         for atom in self.atoms:
-            if group and (atom.path[:1] != group[-1].path[:1]):
+            if group and (atom.run != group[-1].run or atom.path[:1] != group[-1].path[:1]):
                 self._pack_group(group)
                 group = []
             group.append(atom)
