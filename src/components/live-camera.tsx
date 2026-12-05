@@ -1,0 +1,785 @@
+"use client";
+
+import {
+  Camera,
+  ExternalLink,
+  ImagePlus,
+  Square,
+  Upload,
+  Video,
+} from "lucide-react";
+import QRCode from "qrcode";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { backend, backendConfigured } from "@/lib/backend";
+import type { Repair } from "@/lib/data";
+import { useStore } from "@/lib/store";
+import { field } from "./ui";
+
+/** What this browser remembers about a repair's camera, so a reload keeps it. */
+interface Session {
+  /** A live camera: a phone paired by link. */
+  cameraId?: string;
+  pairUrl?: string;
+  pairExpiresAt?: string;
+  /** Or a video file, uploaded on a Percia page. `id` is set once it is ready. */
+  upload?: {
+    url: string;
+    createdAt: string;
+    id?: string;
+    name?: string;
+  };
+  watchId?: string;
+  goal?: string;
+  /** Detections already copied into the repair's chat. */
+  seen: string[];
+}
+
+interface Clarify {
+  draftId: string;
+  question: string;
+  options: { label: string; definition?: string }[];
+}
+
+interface Detection {
+  id: string;
+  at: string;
+  reason: string | null;
+  confidence: number | null;
+  hasKeyframe: boolean;
+}
+
+interface WatchState {
+  status: string;
+  pausedReason: string | null;
+  judging: { state: string | null; text: string | null };
+  events: Detection[];
+}
+
+type CameraState = "waiting" | "online" | "offline" | "revoked";
+
+const storageKey = (repairId: string) => `kamari:percia:${repairId}`;
+
+function loadSession(repairId: string): Session | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(storageKey(repairId));
+    return raw ? (JSON.parse(raw) as Session) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The signed-in user's token: the Percia routes only answer workspace members. */
+async function authHeader(): Promise<Record<string, string>> {
+  if (!backendConfigured) return {};
+  const { data } = await backend().auth.getSession();
+  const token = data?.session?.access_token;
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+async function api<T>(
+  path: string,
+  init?: { method?: string; body?: unknown },
+): Promise<{ ok: boolean; status: number; data: T; message: string }> {
+  try {
+    const res = await fetch(`/api/percia${path}`, {
+      method: init?.method ?? "GET",
+      headers: {
+        ...(await authHeader()),
+        ...(init?.body ? { "content-type": "application/json" } : {}),
+      },
+      body: init?.body ? JSON.stringify(init.body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: res.ok,
+      status: res.status,
+      data: data as T,
+      message: data?.error?.message ?? "",
+    };
+  } catch {
+    return { ok: false, status: 0, data: {} as T, message: "Network error." };
+  }
+}
+
+const PAUSED: Record<string, string> = {
+  no_video: "Paused: the camera sent no video for an hour.",
+  needs_billing: "Paused: the Percia account is out of free minutes and credits.",
+  spend_cap: "Paused: the Percia monthly spend cap was reached.",
+  payment_failed: "Paused: a Percia payment failed.",
+  file_done: "Finished: Percia checked the whole video.",
+};
+
+/** A detection's picture. Fetched, not linked: the route needs the session token. */
+function Keyframe({ watchId, eventId }: { watchId: string; eventId: string }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    let url = "";
+    let cancelled = false;
+    (async () => {
+      const res = await fetch(
+        `/api/percia/watches/${watchId}/events/${eventId}/keyframe`,
+        { headers: await authHeader() },
+      ).catch(() => null);
+      if (!res?.ok || cancelled) return;
+      url = URL.createObjectURL(await res.blob());
+      if (cancelled) URL.revokeObjectURL(url);
+      else setSrc(url);
+    })();
+    return () => {
+      cancelled = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [watchId, eventId]);
+  return src ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt="What the camera saw"
+      className="h-20 w-28 shrink-0 rounded-md bg-zinc-100 object-cover"
+    />
+  ) : (
+    <div className="h-20 w-28 shrink-0 rounded-md bg-zinc-100" />
+  );
+}
+
+/** Plays a camera's live video over WHEP (WebRTC, video only). */
+function LiveVideo({ cameraId }: { cameraId: string }) {
+  const video = useRef<HTMLVideoElement>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pc = new RTCPeerConnection();
+    const fail = () => {
+      if (!cancelled) setFailed(true);
+    };
+
+    (async () => {
+      const live = await api<{ whepUrl: string; token: string }>(
+        `/cameras/${cameraId}/live`,
+        { method: "POST" },
+      );
+      if (cancelled) return;
+      if (!live.ok) return fail();
+
+      pc.addTransceiver("video", { direction: "recvonly" });
+      pc.ontrack = (e) => {
+        if (video.current)
+          video.current.srcObject = e.streams[0] ?? new MediaStream([e.track]);
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed") fail();
+      };
+      await pc.setLocalDescription(await pc.createOffer());
+      // WHEP takes one offer: wait for the ICE candidates to be in it.
+      await new Promise<void>((resolve) => {
+        if (pc.iceGatheringState === "complete") return resolve();
+        const timer = setTimeout(resolve, 2000);
+        pc.addEventListener("icegatheringstatechange", () => {
+          if (pc.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      if (cancelled) return;
+      const res = await fetch(live.data.whepUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/sdp",
+          authorization: `Bearer ${live.data.token}`,
+        },
+        body: pc.localDescription?.sdp,
+      });
+      if (cancelled) return;
+      if (!res.ok) return fail();
+      await pc.setRemoteDescription({ type: "answer", sdp: await res.text() });
+    })().catch(fail);
+
+    return () => {
+      cancelled = true;
+      pc.close();
+    };
+  }, [cameraId, attempt]);
+
+  return (
+    <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-zinc-900">
+      <video
+        ref={video}
+        autoPlay
+        muted
+        playsInline
+        aria-label="Live camera"
+        className="size-full object-contain"
+      />
+      {failed && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-xs text-zinc-300">
+          <p>The live preview couldn&apos;t start. Percia can still watch.</p>
+          <button
+            onClick={() => {
+              setFailed(false);
+              setAttempt((n) => n + 1);
+            }}
+            className="rounded-md border border-zinc-600 px-2.5 py-1 hover:bg-zinc-800"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The technician's phone as a live camera on a repair, or a video they
+ * upload. Percia watches it for one thing described in plain words and reports each time it sees
+ * it; every detection is also copied into the repair's agent chat.
+ */
+export function LiveCamera({
+  repair,
+  actor,
+}: {
+  repair: Repair;
+  /** Name of the technician using the camera. */
+  actor: string;
+}) {
+  const { addMessage, update } = useStore();
+  const [session, setSession] = useState<Session | null>(() =>
+    loadSession(repair.id),
+  );
+  const [camera, setCamera] = useState<CameraState>("waiting");
+  const [watch, setWatch] = useState<WatchState | null>(null);
+  const [qr, setQr] = useState("");
+  const [goal, setGoal] = useState("");
+  const [clarify, setClarify] = useState<Clarify | null>(null);
+  const [answer, setAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState<string[]>([]);
+  const [expired, setExpired] = useState(false);
+  const [uploading, setUploading] = useState(false);
+
+  const save = useCallback(
+    (next: Session | null) => {
+      setSession(next);
+      if (next) localStorage.setItem(storageKey(repair.id), JSON.stringify(next));
+      else localStorage.removeItem(storageKey(repair.id));
+    },
+    [repair.id],
+  );
+
+  // The polls below read the newest session without restarting on each change.
+  const latest = useRef(session);
+  useEffect(() => {
+    latest.current = session;
+  }, [session]);
+
+  const cameraId = session?.cameraId;
+  const watchId = session?.watchId;
+  const pairUrl = session?.pairUrl;
+  const awaitingUpload =
+    session?.upload && !session.upload.id ? session.upload.createdAt : null;
+
+  useEffect(() => {
+    if (!pairUrl) return;
+    let cancelled = false;
+    QRCode.toDataURL(pairUrl, { margin: 1, width: 220 }).then(
+      (url) => !cancelled && setQr(url),
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [pairUrl]);
+
+  // Is the paired device sending video?
+  useEffect(() => {
+    if (!cameraId) return;
+    let cancelled = false;
+    const check = async () => {
+      const r = await api<{ state: CameraState }>(`/cameras/${cameraId}`);
+      if (cancelled) return;
+      const until = latest.current?.pairExpiresAt;
+      setExpired(Boolean(until) && new Date(until!).getTime() < Date.now());
+      if (r.ok) setCamera(r.data.state);
+      else if (r.status === 404) {
+        // The camera was removed elsewhere.
+        save(null);
+        setWatch(null);
+      }
+    };
+    check();
+    const timer = setInterval(check, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [cameraId, save]);
+
+  // Has the technician's video arrived on Percia?
+  useEffect(() => {
+    if (!awaitingUpload) return;
+    let cancelled = false;
+    const check = async () => {
+      const r = await api<{
+        file: { id: string; name: string; status: string; error: string | null } | null;
+      }>(`/uploads?after=${encodeURIComponent(awaitingUpload)}`);
+      const current = latest.current;
+      if (cancelled || !r.ok || !r.data.file || !current?.upload) return;
+      const file = r.data.file;
+      if (file.status === "ready") {
+        setUploading(false);
+        save({ ...current, upload: { ...current.upload, id: file.id, name: file.name } });
+      } else if (file.status === "failed") {
+        setUploading(false);
+        setError(file.error ?? "Percia couldn't use that video. Try another file.");
+      } else setUploading(true);
+    };
+    check();
+    const timer = setInterval(check, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [awaitingUpload, save]);
+
+  // What has the watch spotted?
+  useEffect(() => {
+    if (!watchId) return;
+    let cancelled = false;
+    const check = async () => {
+      const r = await api<WatchState>(`/watches/${watchId}`);
+      if (cancelled || !r.ok) return;
+      setWatch(r.data);
+      const current = latest.current;
+      if (!current) return;
+      const fresh = r.data.events.filter((e) => !current.seen.includes(e.id));
+      if (!fresh.length) return;
+      // Oldest first, so the chat reads in order.
+      for (const e of [...fresh].reverse())
+        addMessage(repair.id, {
+          role: "agent",
+          text: `Camera spotted "${current.goal}"${e.reason ? `:\n${e.reason}` : "."}`,
+        });
+      save({ ...current, seen: [...current.seen, ...fresh.map((e) => e.id)] });
+    };
+    check();
+    const timer = setInterval(check, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [watchId, repair.id, addMessage, save]);
+
+  const start = async () => {
+    setBusy(true);
+    setError("");
+    const r = await api<{ id: string; pairUrl: string; pairExpiresAt: string }>(
+      "/cameras",
+      { method: "POST", body: { name: `${repair.id} ${repair.device}` } },
+    );
+    setBusy(false);
+    if (!r.ok)
+      return setError(
+        r.status === 503
+          ? "Percia isn't set up on this server yet: PERCIA_API_KEY is missing."
+          : r.message || "The camera couldn't be created.",
+      );
+    setCamera("waiting");
+    save({
+      cameraId: r.data.id,
+      pairUrl: r.data.pairUrl,
+      pairExpiresAt: r.data.pairExpiresAt,
+      seen: [],
+    });
+  };
+
+  const startUpload = async () => {
+    setBusy(true);
+    setError("");
+    const r = await api<{ uploadUrl: string; createdAt: string }>("/uploads/link", {
+      method: "POST",
+    });
+    setBusy(false);
+    if (!r.ok)
+      return setError(
+        r.status === 503
+          ? "Percia isn't set up on this server yet: PERCIA_API_KEY is missing."
+          : r.message || "The upload couldn't be started.",
+      );
+    setUploading(false);
+    save({ upload: { url: r.data.uploadUrl, createdAt: r.data.createdAt }, seen: [] });
+  };
+
+  const createWatch = async (body: { goal?: string; draftId?: string }) => {
+    if (!session) return;
+    const r = await api<{ id?: string; clarify?: Clarify }>("/watches", {
+      method: "POST",
+      body: {
+        ...(session.cameraId
+          ? { cameraId: session.cameraId }
+          : { uploadId: session.upload?.id }),
+        ...body,
+      },
+    });
+    if (!r.ok) return setError(r.message || "Percia couldn't start watching.");
+    if (r.data.clarify) return setClarify(r.data.clarify);
+    setClarify(null);
+    setAnswer("");
+    save({ ...session, watchId: r.data.id, goal: goal.trim(), seen: [] });
+  };
+
+  const startWatch = async () => {
+    setBusy(true);
+    setError("");
+    await createWatch({ goal });
+    setBusy(false);
+  };
+
+  const sendAnswer = async (text: string) => {
+    if (!clarify || !text.trim()) return;
+    setBusy(true);
+    setError("");
+    const r = await api<{ clarify?: Clarify; draftId?: string }>(
+      `/drafts/${clarify.draftId}/answer`,
+      { method: "POST", body: { text } },
+    );
+    setAnswer("");
+    if (!r.ok) setError(r.message || "Percia couldn't read that answer.");
+    else if (r.data.clarify) setClarify(r.data.clarify);
+    else await createWatch({ draftId: r.data.draftId ?? clarify.draftId });
+    setBusy(false);
+  };
+
+  /** Stop looking for the current thing; the camera stays connected. */
+  const stopWatch = async () => {
+    if (!session?.watchId) return;
+    setBusy(true);
+    setError("");
+    const r = await api(`/watches/${session.watchId}`, { method: "DELETE" });
+    setBusy(false);
+    if (!r.ok) return setError(r.message || "The watch couldn't be stopped.");
+    setWatch(null);
+    // Percia deletes an uploaded file with its last watch: nothing is left.
+    if (session.upload) return save(null);
+    save({ ...session, watchId: undefined, goal: undefined, seen: [] });
+  };
+
+  /** End everything: the watch, then the camera and its recordings. */
+  const disconnect = async () => {
+    if (!session) return;
+    setBusy(true);
+    setError("");
+    if (session.watchId) {
+      const w = await api(`/watches/${session.watchId}`, { method: "DELETE" });
+      if (!w.ok) {
+        setBusy(false);
+        return setError(w.message || "The watch couldn't be stopped.");
+      }
+    }
+    const c = session.cameraId
+      ? await api(`/cameras/${session.cameraId}`, { method: "DELETE" })
+      : session.upload?.id
+        ? await api(`/uploads/${session.upload.id}`, { method: "DELETE" })
+        : { ok: true, message: "" };
+    setBusy(false);
+    if (!c.ok) {
+      save({ ...session, watchId: undefined, goal: undefined, seen: [] });
+      return setError(c.message || "It couldn't be removed from Percia.");
+    }
+    setWatch(null);
+    setClarify(null);
+    save(null);
+  };
+
+  const savePhoto = async (e: Detection) => {
+    if (!session?.watchId) return;
+    const res = await fetch(
+      `/api/percia/watches/${session.watchId}/events/${e.id}/keyframe`,
+      { headers: await authHeader() },
+    ).catch(() => null);
+    if (!res?.ok) return setError("That picture is no longer available.");
+    const blob = await res.blob();
+    const url = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    update(repair.id, { images: [...repair.images, url] }, actor);
+    setSaved((s) => [...s, e.id]);
+  };
+
+  const alert = error && (
+    <p role="alert" className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">
+      {error}
+    </p>
+  );
+
+  if (!session)
+    return (
+      <section className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 py-8 text-center">
+        <span className="flex size-10 items-center justify-center rounded-full bg-orange-50 text-orange-600">
+          <Video size={20} />
+        </span>
+        <p className="max-w-sm text-sm text-zinc-500">
+          Point a phone at the {repair.device}, or upload a video of it, and
+          tell Percia what to look for. It reports each time it sees it.
+        </p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <button
+            onClick={start}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+          >
+            <Camera size={15} />
+            Start camera
+          </button>
+          <button
+            onClick={startUpload}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-40"
+          >
+            <Upload size={15} />
+            Upload a video
+          </button>
+        </div>
+        {alert}
+      </section>
+    );
+
+  const upload = session.upload;
+  // Ready to be watched: a camera that has connected, or a file that arrived.
+  const paired = upload
+    ? Boolean(upload.id)
+    : camera === "online" || camera === "offline";
+
+  return (
+    <section className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
+      {upload ? (
+        <div className="flex flex-col items-center gap-2 rounded-lg border border-zinc-200 bg-white p-4 text-center">
+          {upload.id ? (
+            <p className="text-sm">
+              <span className="text-zinc-500">Video: </span>
+              <span className="font-medium">{upload.name}</span>
+            </p>
+          ) : (
+            <>
+              <a
+                href={upload.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
+              >
+                <Upload size={15} />
+                Choose the video
+              </a>
+              <p className="max-w-sm text-xs text-zinc-500">
+                {uploading
+                  ? "Uploading… keep the Percia page open until it finishes."
+                  : "Opens Percia's upload page (mp4, mov, webm or mkv). Come back here when it's done; the link works for 30 minutes."}
+              </p>
+            </>
+          )}
+        </div>
+      ) : !paired ? (
+        <div className="flex flex-col items-center gap-3 rounded-lg border border-zinc-200 bg-white p-4 text-center">
+          {expired ? (
+            <p className="text-sm text-zinc-600">
+              This pairing link has expired. Disconnect and start again.
+            </p>
+          ) : (
+            <>
+              <p className="text-sm font-medium">Scan with the phone to use as the camera</p>
+              {qr && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={qr} alt="Pairing QR code" className="size-44" />
+              )}
+              <a
+                href={session.pairUrl ?? "#"}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs text-zinc-600 underline"
+              >
+                <ExternalLink size={12} />
+                Or use this device&apos;s camera
+              </a>
+              <p className="max-w-sm text-xs text-zinc-500">
+                Allow the camera and press Start on the page that opens, then
+                keep that page open and on screen. Waiting for video…
+              </p>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          {session.cameraId && (
+            <LiveVideo
+              key={`${session.cameraId}:${camera}`}
+              cameraId={session.cameraId}
+            />
+          )}
+          {camera === "offline" && (
+            <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              The camera stopped sending video. Reopen the camera page on the
+              phone and keep it on screen.
+            </p>
+          )}
+        </>
+      )}
+
+      {paired && !session.watchId && !clarify && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            startWatch();
+          }}
+          className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3"
+        >
+          <label htmlFor="percia-goal" className="text-sm font-medium">
+            What should Percia look for?
+          </label>
+          <input
+            id="percia-goal"
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+            maxLength={500}
+            placeholder="A bulging or leaking capacitor is visible on the board"
+            className={field}
+          />
+          <p className="text-xs text-zinc-500">
+            One thing the camera can see, in plain words. The first result
+            usually takes under a minute.
+          </p>
+          <button
+            type="submit"
+            disabled={busy || goal.trim().length < 5}
+            className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+          >
+            {busy ? "Starting…" : "Start watching"}
+          </button>
+        </form>
+      )}
+
+      {clarify && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            sendAnswer(answer);
+          }}
+          className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3"
+        >
+          <p className="text-sm font-medium">{clarify.question}</p>
+          <div className="flex flex-wrap gap-2">
+            {clarify.options.map((o, i) => (
+              <button
+                key={i}
+                type="button"
+                disabled={busy}
+                title={o.definition}
+                onClick={() => sendAnswer(String(i + 1))}
+                className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <input
+              value={answer}
+              onChange={(e) => setAnswer(e.target.value)}
+              placeholder="Or answer in your own words"
+              aria-label="Answer Percia's question"
+              className={field}
+            />
+            <button
+              type="submit"
+              disabled={busy || !answer.trim()}
+              className="shrink-0 rounded-md bg-zinc-900 px-3 text-sm text-white hover:bg-zinc-700 disabled:opacity-40"
+            >
+              Answer
+            </button>
+          </div>
+        </form>
+      )}
+
+      {session.watchId && (
+        <div className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs text-zinc-500">Looking for</p>
+              <p className="text-sm font-medium">{session.goal}</p>
+            </div>
+            <button
+              onClick={stopWatch}
+              disabled={busy}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+            >
+              <Square size={11} />
+              Stop watching
+            </button>
+          </div>
+          <p className="text-xs text-zinc-500">
+            {watch
+              ? watch.status === "paused"
+                ? (PAUSED[watch.pausedReason ?? ""] ?? "Paused.")
+                : (watch.judging.text ?? "Watching.")
+              : "Starting…"}
+          </p>
+          {watch && watch.events.length > 0 && (
+            <ul className="space-y-2 border-t border-zinc-100 pt-2">
+              {watch.events.map((e) => (
+                <li key={e.id} className="flex gap-3">
+                  {e.hasKeyframe && session.watchId && (
+                    <Keyframe watchId={session.watchId} eventId={e.id} />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs text-zinc-500">
+                      {new Date(e.at).toLocaleTimeString()}
+                      {e.confidence != null &&
+                        ` · ${Math.round(e.confidence * 100)}% sure`}
+                    </p>
+                    <p className="whitespace-pre-wrap text-sm leading-snug text-zinc-800">
+                      {e.reason ?? "Spotted."}
+                    </p>
+                    {e.hasKeyframe &&
+                      (saved.includes(e.id) ? (
+                        <p className="mt-1 text-xs text-zinc-400">
+                          Saved to the repair
+                        </p>
+                      ) : (
+                        <button
+                          onClick={() => savePhoto(e)}
+                          className="mt-1 inline-flex items-center gap-1 text-xs text-zinc-600 underline"
+                        >
+                          <ImagePlus size={12} />
+                          Save photo to repair
+                        </button>
+                      ))}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {alert}
+
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-zinc-400">
+          Percia records the video while it watches. Tell anyone in view.
+        </p>
+        <button
+          onClick={disconnect}
+          disabled={busy}
+          className="shrink-0 text-xs text-red-600 underline disabled:opacity-40"
+        >
+          {upload ? "Remove video" : "Disconnect camera"}
+        </button>
+      </div>
+    </section>
+  );
+}

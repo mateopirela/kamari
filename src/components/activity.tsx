@@ -7,9 +7,11 @@ import {
   Clock,
   Flag,
   ImagePlus,
+  Mic,
   NotebookPen,
   Pencil,
   Plus,
+  Square,
   UserCheck,
   UserX,
   type LucideIcon,
@@ -21,6 +23,7 @@ import {
   type ActivityEvent,
   type EventType,
 } from "@/lib/data";
+import { useDictation } from "@/lib/speech";
 import { field, fieldBase } from "./ui";
 
 const ICON: Record<EventType, LucideIcon> = {
@@ -119,6 +122,10 @@ export function NoteComposer({
   const [text, setText] = useState("");
   const [minutes, setMinutes] = useState("");
   const [toKb, setToKb] = useState(false);
+  // Spoken notes are added to the text, so they can be checked before saving.
+  const dictation = useDictation((heard) =>
+    setText((t) => (t.trim() ? `${t.trim()} ${heard}` : heard)),
+  );
 
   return (
     <form
@@ -138,9 +145,10 @@ export function NoteComposer({
     >
       <textarea
         rows={2}
-        value={text}
+        value={dictation.listening ? `${text} ${dictation.interim}`.trim() : text}
+        readOnly={dictation.listening}
         onChange={(e) => setText(e.target.value)}
-        placeholder={placeholder}
+        placeholder={dictation.busyLabel ?? placeholder}
         aria-label="Work note"
         className={`${field} resize-none`}
       />
@@ -169,10 +177,23 @@ export function NoteComposer({
             Save to knowledge base
           </label>
         )}
+        {dictation.supported && (
+          <button
+            type="button"
+            onClick={dictation.listening ? dictation.stop : dictation.start}
+            disabled={dictation.transcribing}
+            aria-label={dictation.listening ? "Stop listening" : "Dictate the note"}
+            className={`ml-auto flex size-8 shrink-0 items-center justify-center rounded-full text-white ${
+              dictation.listening ? "animate-pulse bg-red-600" : "bg-orange-600 hover:bg-orange-500"
+            }`}
+          >
+            {dictation.listening ? <Square size={12} /> : <Mic size={15} />}
+          </button>
+        )}
         <button
           type="submit"
-          disabled={!text.trim()}
-          className="ml-auto rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+          disabled={!text.trim() || dictation.listening}
+          className={`${dictation.supported ? "" : "ml-auto "}rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-40`}
         >
           Add note
         </button>

@@ -1,0 +1,47 @@
+{
+  "name": "kamari",
+  "env": {
+    "production": {
+      "backend": {
+        // Production trusts only the sites Amplify hosts for it (no localhost).
+        "auth": {
+          "appName": "Kamari",
+          "emailAndPassword": { "enabled": false },
+          "plugins": { "magicLink": { "enabled": true } }
+        }
+      }
+    },
+    "preview": {}
+  },
+  "deploy": {
+    "install": "npm ci",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  "backend": {
+    "auth": {
+      "appName": "Kamari",
+      // Sign-in is by emailed link (and Google, once its OAuth client is added
+      // under "socialProviders"). Passwords are off on purpose: both remaining
+      // methods prove the user owns the email, which the access rules rely on.
+      "emailAndPassword": { "enabled": false },
+      "plugins": { "magicLink": { "enabled": true } },
+      // Auth emails go out through Gmail, which also turns on email-templates/.
+      // The username and app password are backend secrets, set per environment:
+      //   aws amplifygen3 var set SMTP_PASSWORD --secret --scope BACKEND --env <env>
+      "platform": {
+        "customEmail": {
+          "smtp": {
+            "host": "smtp.gmail.com",
+            "port": 587,
+            "username": "${env:SMTP_USERNAME}",
+            "password": "${env:SMTP_PASSWORD}",
+            "from": "mateopirela08@gmail.com"
+          }
+        }
+      },
+      // The local dev server; the sites Amplify hosts are trusted automatically.
+      "trustedOrigins": ["http://localhost:3000"]
+    }
+  }
+}

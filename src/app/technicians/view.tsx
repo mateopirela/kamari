@@ -1,10 +1,11 @@
 "use client";
 
-import { ArrowRight, Plus, X } from "lucide-react";
+import { ArrowRight, Mail, Plus, Send, X } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { PageHeader, primaryButton } from "@/components/shell";
 import { Avatar, PriorityBadge, field } from "@/components/ui";
+import { sendSignInLink } from "@/lib/backend";
 import { STATUS_LABEL, type Technician } from "@/lib/data";
 import { useStore, type NewTechnician } from "@/lib/store";
 
@@ -15,13 +16,18 @@ const AVAILABILITY: Record<Technician["availability"], [string, string]> = {
 };
 
 function AddTechnicianDialog({
+  takenEmails,
   onClose,
   onAdd,
 }: {
+  /** Lowercased emails already on the team. */
+  takenEmails: string[];
   onClose: () => void;
   onAdd: (t: NewTechnician) => void;
 }) {
   const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const duplicate = takenEmails.includes(email.trim().toLowerCase());
   const [role, setRole] = useState("Technician");
   const [specialties, setSpecialties] = useState("");
   const [capacity, setCapacity] = useState(4);
@@ -35,8 +41,10 @@ function AddTechnicianDialog({
         aria-label="Add technician"
         onSubmit={(e) => {
           e.preventDefault();
+          if (duplicate) return;
           onAdd({
             name: name.trim(),
+            email: email.trim().toLowerCase(),
             role: role.trim(),
             capacity,
             availability: "available",
@@ -69,6 +77,25 @@ function AddTechnicianDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
+          </label>
+          <label className={label}>
+            Email
+            <input
+              type="email"
+              required
+              placeholder="name@gmail.com"
+              aria-invalid={duplicate}
+              className={`${field} mt-1 ${duplicate ? "border-red-400" : ""}`}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+            <span
+              className={`mt-1 block font-normal ${duplicate ? "text-red-600" : "text-zinc-400"}`}
+            >
+              {duplicate
+                ? "Someone on the team already uses this email."
+                : "We'll email them a sign-in link. Only this email can open their workspace."}
+            </span>
           </label>
           <label className={label}>
             Role
@@ -121,6 +148,14 @@ function AddTechnicianDialog({
 export default function TechniciansPage() {
   const { technicians, repairs, addTechnician, setOpenId } = useStore();
   const [adding, setAdding] = useState(false);
+  /** Per-email result of the last invite attempt. */
+  const [invites, setInvites] = useState<Record<string, "sending" | "sent" | "failed">>({});
+
+  const invite = async (email: string) => {
+    setInvites((i) => ({ ...i, [email]: "sending" }));
+    const error = await sendSignInLink(email);
+    setInvites((i) => ({ ...i, [email]: error ? "failed" : "sent" }));
+  };
 
   return (
     <>
@@ -152,6 +187,12 @@ export default function TechniciansPage() {
                     <span className={`size-1.5 rounded-full ${dot}`} />
                     {availability} · {t.role}
                   </p>
+                  {t.email && (
+                    <p className="mt-0.5 flex items-center gap-1 truncate text-xs text-zinc-400">
+                      <Mail size={11} className="shrink-0" />
+                      <span className="truncate">{t.email}</span>
+                    </p>
+                  )}
                 </div>
                 <div className="text-right">
                   <p className="text-lg font-semibold tabular-nums leading-none">
@@ -200,6 +241,31 @@ export default function TechniciansPage() {
                   </li>
                 )}
               </ul>
+              {t.email && (
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-100 px-4 py-2 text-xs">
+                  <span
+                    className={
+                      invites[t.email] === "failed" ? "text-red-600" : "text-zinc-500"
+                    }
+                  >
+                    {invites[t.email] === "sent"
+                      ? "Sign-in link sent"
+                      : invites[t.email] === "failed"
+                        ? "Couldn't send the email"
+                        : invites[t.email] === "sending"
+                          ? "Sending…"
+                          : "Signs in with this email"}
+                  </span>
+                  <button
+                    onClick={() => invite(t.email!)}
+                    disabled={invites[t.email] === "sending"}
+                    className="inline-flex items-center gap-1 font-medium text-zinc-700 hover:text-zinc-900 disabled:opacity-40"
+                  >
+                    <Send size={11} />
+                    {invites[t.email] === "sent" ? "Send again" : "Send sign-in link"}
+                  </button>
+                </div>
+              )}
               <Link
                 href={`/technicians/${t.id}`}
                 className="flex items-center justify-between border-t border-zinc-100 px-4 py-2.5 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
@@ -213,10 +279,14 @@ export default function TechniciansPage() {
       </div>
       {adding && (
         <AddTechnicianDialog
+          takenEmails={technicians.flatMap((t) =>
+            t.email ? [t.email.toLowerCase()] : [],
+          )}
           onClose={() => setAdding(false)}
-          onAdd={(t) => {
-            addTechnician(t);
+          onAdd={async (t) => {
             setAdding(false);
+            // Invite only once they are saved; unsaved emails get no access anyway.
+            if ((await addTechnician(t)) && t.email) invite(t.email);
           }}
         />
       )}
