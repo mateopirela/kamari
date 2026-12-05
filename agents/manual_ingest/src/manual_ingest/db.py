@@ -12,9 +12,11 @@ MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 def connect(url: str) -> psycopg.Connection:
     """Open a connection (autocommit off) with pgvector types registered."""
     conn = psycopg.connect(url, autocommit=False)
-    conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
-    conn.commit()
-    register_vector(conn)
+    try:
+        register_vector(conn)
+    except psycopg.ProgrammingError:
+        # Fresh database: the extension does not exist until apply_schema runs.
+        conn.rollback()
     return conn
 
 
@@ -23,3 +25,4 @@ def apply_schema(conn: psycopg.Connection) -> None:
     for sql_file in sorted(MIGRATIONS_DIR.glob("*.sql")):
         conn.execute(sql_file.read_text(encoding="utf-8"))
     conn.commit()
+    register_vector(conn)  # no-op if connect() already did; needed on a fresh database
