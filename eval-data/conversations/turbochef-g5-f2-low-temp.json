@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "id": "turbochef-g5-f2-low-temp",
+  "equipment": {
+    "manufacturer": "TurboChef",
+    "model": "G5",
+    "family": "G5 rapid cook oven (convection + microwave), 3-phase 208/240 VAC",
+    "category": "Oven",
+    "manual": "manuals/TBC-G5_spm.pdf"
+  },
+  "scenario": {
+    "reported_issue": "Oven stops mid-cook showing \"F2: Low Temp\"; food coming out underdone.",
+    "symptom": "F2 Cook Temperature Low during cook cycles. High-limit not tripped, one convection element open.",
+    "root_cause": "Open convection heating element. Cavity can't hold temperature under load and falls more than 84°F below setpoint.",
+    "resolution": "Replaced the convection element set, verified heat from the Digital Outputs screen and a test cook cycle.",
+    "difficulty": "moderate"
+  },
+  "conversation": [
+    {
+      "turn": 1,
+      "role": "user",
+      "text": "TurboChef G5. Stops in the middle of cooking with F2 low temp on the screen. Staff say it's been slow to heat in the mornings too."
+    },
+    {
+      "turn": 2,
+      "role": "agent",
+      "text": "F2 (Cook Temperature Low) means the cavity fell more than 84°F (47°C) below the set temperature during a cook cycle, and like every fault except F8 it ends the cook. Fault codes are reported in order of hierarchy, so if the blower had failed you'd see F1 instead. A related fault, F8 Heat Low, is the warm-up version: the cavity failing to rise at least 14°F in 30 seconds. The slow mornings fit the same problem.\n\nFirst branch of the F2 tree: is the high-limit thermostat tripped? It's a manual-reset, 572°F (300°C) thermostat. The reset button is on the front of the oven, beneath the display near the USB port. Press it and tell me if it clicks.",
+      "sources": [
+        "TurboChef G5 service manual, Fault Code Descriptions, p. 42",
+        "TurboChef G5 service manual, fault hierarchy note, p. 43",
+        "TurboChef G5 service manual, F2 troubleshooting, p. 45",
+        "TurboChef G5 service manual, High Limit Thermostat, p. 30"
+      ]
+    },
+    {
+      "turn": 3,
+      "role": "user",
+      "text": "Pushed it, no click, so it wasn't tripped."
+    },
+    {
+      "turn": 4,
+      "role": "agent",
+      "text": "Then check the elements. Power the oven down and disconnect it (it's a 3-phase 208/240 VAC unit), then remove the wiring that connects the elements to the solid state relay at the cold pins. At room temperature the tree gives 13.9 Ω per element for the 12 kW configuration and 17.9 Ω for 9 kW. Measure each one.",
+      "sources": [
+        "TurboChef G5 service manual, F2 troubleshooting, p. 45",
+        "TurboChef G5 service manual, Electrical Specifications, p. 2"
+      ]
+    },
+    {
+      "turn": 5,
+      "role": "user",
+      "text": "Readings are 13.8, 14.0, and the third one is open. No continuity at all."
+    },
+    {
+      "turn": 6,
+      "role": "agent",
+      "text": "Two elements are in spec for 12 kW and one is open. Per the tree, replace the defective element set. That explains both symptoms: with a leg missing, the oven heats slowly in warm-up and can't hold temperature once a load goes in.\n\nAfter the new set is in, two more checks from the tree:\n1. Go to Service Mode → Digital Outputs and turn on the heat. The solid state relay has a green LED that shows it's getting the signal from the I/O relay board. Confirm the LED lights and the elements draw current.\n2. If temperature still looks off, test the RTD: disconnect it, put it in ice water for 2 minutes, and it should read 100 Ω ±2 Ω. A display of 999°F/C means the RTD is open.",
+      "sources": [
+        "TurboChef G5 service manual, F2 troubleshooting, p. 45",
+        "TurboChef G5 service manual, Service Mode / Digital Outputs, p. 28",
+        "TurboChef G5 service manual, RTD Testing Procedure, p. 30"
+      ]
+    },
+    {
+      "turn": 7,
+      "role": "user",
+      "text": "Need to order the element set, don't have one. Can they keep using it till then?"
+    },
+    {
+      "turn": 8,
+      "role": "agent",
+      "text": "The manual doesn't cover running with an open element. It will keep throwing F2 and ending cooks, and food quality will suffer. That's a call for you and the customer. I'd log the element set as on order and plan the return visit."
+    },
+    {
+      "turn": 9,
+      "role": "user",
+      "text": "Back with the element set. Installed, all three read 13.9. Digital outputs, heat on, SSR green LED is lit and it's climbing. Ran a test cook from the menu, no fault."
+    },
+    {
+      "turn": 10,
+      "role": "agent",
+      "text": "That clears it. F2 resets at the start of the next cook once the cavity is within 84°F of setpoint, so a clean test cook confirms the fix. Summary: F2 caused by an open convection element; high-limit was not tripped; replaced the element set (all three at 13.9 Ω); SSR signal and heating confirmed from Digital Outputs; test cook passed."
+    }
+  ],
+  "expected_notes": [
+    { "kind": "finding", "text": "F2 Low Temp ending cook cycles; slow warm-up in mornings" },
+    { "kind": "finding", "text": "High-limit thermostat not tripped (reset button did not click)" },
+    { "kind": "measurement", "text": "Convection elements at cold pins: 13.8 Ω, 14.0 Ω, third open (spec 13.9 Ω for 12 kW)" },
+    { "kind": "finding", "text": "One convection element open" },
+    { "kind": "part", "text": "Convection element set ordered" },
+    { "kind": "next_step", "text": "Return to install element set when it arrives" },
+    { "kind": "action", "text": "Installed new element set; all three read 13.9 Ω" },
+    { "kind": "finding", "text": "Digital Outputs heat test: SSR green LED lit, cavity heating; test cook ran with no fault" }
+  ],
+  "knowledge": [
+    { "fact": "F2 Cook Temperature Low: cavity more than 84°F (47°C) below set temperature during a cook cycle; cleared at the start of the next cook if within 84°F, or when heat is turned on from Digital Outputs.", "source": { "section": "Fault Code Descriptions", "page": "42" } },
+    { "fact": "F8 Heat Low: during warm-up the cavity fails to rise at least 14°F (7°C) in 30 seconds. F8 is the only fault that does not end a cook cycle.", "source": { "section": "Fault Code Descriptions", "page": "42–43" } },
+    { "fact": "Fault codes are reported in hierarchy order: with F1 and F2 at the same time only F1 is shown, because the software halts on F1.", "source": { "section": "Fault Code Troubleshooting", "page": "43" } },
+    { "fact": "F2 tree: if the high-limit is tripped, reset it and find why (grease buildup, no blower, shorted element). If not, measure the elements at the cold pin with the SSR wiring removed: 13.9 Ω for 12 kW, 17.9 Ω for 9 kW at room temperature. Then check SSR wiring and signal (green LED), the SSR via Digital Outputs, and the RTD; replace the I/O relay board if all are good.", "source": { "section": "F2 troubleshooting", "page": "45" } },
+    { "fact": "High-limit thermostat: 250 VAC, 3-pole, manual reset, trips at 572°F (300°C); reset button on the front of the oven (beneath the display, near the USB port).", "source": { "section": "Convection System / F2 tree", "page": "30, 45" } },
+    { "fact": "RTD test: in ice water for 2 min it should read 100 Ω ±2 Ω; a reading of 999°F/C on screen means the RTD is open.", "source": { "section": "RTD", "page": "30" } },
+    { "fact": "Solid state relay: 3-channel, single control, 400 VAC, 75 A; a green LED indicates signal from the I/O relay board.", "source": { "section": "Solid State Relay / F2 tree", "page": "31, 45" } },
+    { "fact": "F1 Blower: running status not detected for 30 s continuous (with a 1-second stop-and-retry at 15 s). Blower motor windings read 6.0–6.5 Ω phase to phase, open to chassis.", "source": { "section": "Fault Code Descriptions / F1 tree", "page": "42, 44" } },
+    { "fact": "F3 Magnetron Current Low: less than 10 A at the tri-amp board for a magnetron after 10 s on.", "source": { "section": "Fault Code Descriptions", "page": "42" } },
+    { "fact": "F5 Magnetron Over Temperature: a magnetron thermostat reached 270°F (132°C); thermostats auto-reset and are wired in series.", "source": { "section": "Fault Code Descriptions", "page": "42" } }
+  ],
+  "source_notes": "The convection heater section (p. 30) describes a 3000 W, 14.4 Ω heater at 208 VAC, while the F2 tree (p. 45) gives 13.9 Ω (12 kW) and 17.9 Ω (9 kW) per element. This conversation uses the F2 tree values. Confirm against the oven's data plate."
+}

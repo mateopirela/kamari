@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "id": "hoshizaki-cf1b-fs-evaporator-frozen",
+  "equipment": {
+    "manufacturer": "Hoshizaki",
+    "model": "CF1B-FS",
+    "family": "Reach-In B-Series one-section freezer, control module with integrated display",
+    "category": "Refrigeration",
+    "manual": "manuals/HOS-CF1B-FGY-CF1B-FS-CF1B-FSL-CF1B-HS_sm.pdf"
+  },
+  "scenario": {
+    "reported_issue": "Reach-in freezer alarming \"Hi\"; ice cream going soft.",
+    "symptom": "Evaporator coil frozen solid; defrost heater does not energize during defrost.",
+    "root_cause": "Defrost thermostat (DT) failed open, so the defrost heater never energizes and ice builds on the evaporator until airflow stops.",
+    "resolution": "Replaced defrost thermostat, thawed the coil, watched a full manual defrost terminate on the defrost thermistor at 59°F.",
+    "difficulty": "moderate"
+  },
+  "conversation": [
+    {
+      "turn": 1,
+      "role": "user",
+      "text": "Hoshizaki CF1B-FS one door freezer. Display is flashing Hi and beeping, cabinet says 31. Customer says product's getting soft. Condenser looks clean."
+    },
+    {
+      "turn": 2,
+      "role": "agent",
+      "text": "On the integrated-display control, a freezer \"Hi\" means the cabinet has stayed above 26°F (-3.3°C) for more than 2 hours. It resets automatically once the temperature recovers; pressing and releasing the up button silences it. Factory setpoint for the freezer is -4°F (-20°C), so it's well out.\n\nBefore chasing refrigeration, open the evaporator cover. Is the coil clear, or is it packed with ice? And are the evaporator fans running with the doors shut?",
+      "sources": [
+        "Hoshizaki 73183 §III.D.2 Alarm Safeties, p. 39",
+        "Hoshizaki 73183 §III.B.1 Default Settings, p. 36"
+      ]
+    },
+    {
+      "turn": 3,
+      "role": "user",
+      "text": "Coil is a solid block of ice. Fans are spinning but barely moving any air through it. Compressor and condenser fan are running."
+    },
+    {
+      "turn": 4,
+      "role": "agent",
+      "text": "So this is the Evaporator Frozen Up table. The fans turn freely, so that rules out fan binding. On a freezer the likely causes left are: defrost thermistor out of position or defective, defrost heater defective, defrost thermostat open, control module, compressor relay, or low charge or a restriction.\n\nThe fastest split is to force a defrost and watch what energizes. Press the manual defrost button briefly. The defrost icon and \"dEF\" should come on, the compressor and evap fan icons go off, and the defrost heater (DH) and drain heater (DrH) should energize. Clamp the defrost heater lead and tell me the amp draw.",
+      "sources": [
+        "Hoshizaki 73183 §II.E.2 Evaporator Frozen Up, p. 30",
+        "Hoshizaki 73183 §III.C.2 Defrost, p. 37",
+        "Hoshizaki 73183 §II.B.2b step 9 1b Manually-Initiated defrost, p. 23"
+      ]
+    },
+    {
+      "turn": 5,
+      "role": "user",
+      "text": "dEF is up, compressor and fans dropped out. Zero amps on the defrost heater."
+    },
+    {
+      "turn": 6,
+      "role": "agent",
+      "text": "The control did its part: it entered defrost and shut the compressor and fans off. Next, check whether it's sending power to the heater circuit. Measure 115VAC at control module terminal H4 (orange) to neutral (white).\n• No 115VAC: replace the control module.\n• 115VAC present: check defrost thermostat (DT) continuity. If it's open, let it cool and reset. If it doesn't close, replace the DT. If the DT is closed, check the defrost heater amp draw and continuity.",
+      "sources": ["Hoshizaki 73183 §II.B.2b Defrost Diagnosis 1b(2), p. 24"]
+    },
+    {
+      "turn": 7,
+      "role": "user",
+      "text": "Got 118 volts at H4 to neutral. Pulled power and checked the defrost thermostat, it's open, and it's sitting in ice so it's definitely not hot. Heater itself reads continuity."
+    },
+    {
+      "turn": 8,
+      "role": "agent",
+      "text": "A defrost thermostat that's open while it's packed in ice won't reset on its own. That's a failed DT, per the defrost diagnosis. Replace it.\n\nWhile power is off, check the defrost thermistor (DTh) too. If it's out of range or out of position, it can also cause freeze-ups, and it's what ends the defrost. Thermistor check:\n1. Power switch OFF, unplug the unit, remove the control box cover.\n2. Disconnect the thermistor and put its sensor in a glass of ice water for 2–3 minutes.\n3. Measure across the connector wires. Normal is 16.0 to 16.7 kΩ.",
+      "sources": [
+        "Hoshizaki 73183 §II.B.2b Defrost Diagnosis 1b(2), p. 24",
+        "Hoshizaki 73183 §II.E.2 Evaporator Frozen Up, p. 30",
+        "Hoshizaki 73183 §II.D Thermistor Check, p. 28"
+      ]
+    },
+    {
+      "turn": 9,
+      "role": "user",
+      "text": "DTh reads 16.3k in the ice bath, it was clipped where it belongs. Swapped the defrost thermostat. Plugged back in and kicked off another manual defrost, heater pulling amps now."
+    },
+    {
+      "turn": 10,
+      "role": "agent",
+      "text": "16.3 kΩ is in range, so the thermistor is fine. Here's what should happen as this manual defrost finishes:\n1. When the DTh warms to 59°F (15°C), DH and DrH switch off and a 3-minute delay starts.\n2. After 3 minutes the defrost icon goes off and the compressor, condenser fan and evaporator fans all come back on together. (A manual defrost restarts them together; an automatic defrost holds the evap fans up to 7 minutes.)\n3. About 12 minutes after that, \"dEF\" is replaced by the cabinet temperature.\n\nDefrost runs at least 5 minutes and at most 1 hour. With the coil this iced, it may take more than one cycle to clear.",
+      "sources": [
+        "Hoshizaki 73183 §II.B.2b step 9 2b Manually Initiated Defrost-Termination, p. 23",
+        "Hoshizaki 73183 §II.B.2b step 9, 5-min. minimum / 1-hr. maximum defrost, p. 23"
+      ]
+    },
+    {
+      "turn": 11,
+      "role": "user",
+      "text": "Coil's clear after the second defrost, fans came back after the delay, display back to temp. Cabinet down to 5 and dropping an hour later. Customer moved product to the walk-in meanwhile."
+    },
+    {
+      "turn": 12,
+      "role": "agent",
+      "text": "Good recovery. It should keep pulling down toward the -4°F setpoint. The compressor cycles at ±3°F around setpoint. Automatic defrosts start once the DTh is at or below 32°F (0°C) and 4 hours of cumulative compressor run time are met, so the new thermostat will get tested on its own later today. Worth a follow-up call tomorrow to confirm the cabinet is holding."
+    }
+  ],
+  "expected_notes": [
+    { "kind": "finding", "text": "Freezer in Hi alarm, cabinet 31°F; condenser clean" },
+    { "kind": "finding", "text": "Evaporator coil frozen solid; evap fans turning but no airflow; compressor and condenser fan running" },
+    { "kind": "measurement", "text": "Defrost heater 0 A during manual defrost" },
+    { "kind": "measurement", "text": "118 VAC at control module H4 (O) to neutral during defrost" },
+    { "kind": "finding", "text": "Defrost thermostat open while packed in ice; defrost heater has continuity" },
+    { "kind": "measurement", "text": "Defrost thermistor 16.3 kΩ in ice bath (spec 16.0–16.7 kΩ), correctly positioned" },
+    { "kind": "action", "text": "Replaced defrost thermostat; heater now draws current in defrost" },
+    { "kind": "action", "text": "Cleared evaporator with two manual defrosts; fans restarted after delay" },
+    { "kind": "measurement", "text": "Cabinet 5°F and falling one hour after repair" },
+    { "kind": "next_step", "text": "Follow up next day to confirm cabinet holds -4°F setpoint" }
+  ],
+  "knowledge": [
+    { "fact": "Integrated display freezer \"Hi\" alarm: cabinet above 26°F (-3.3°C) for more than 2 hr; beeps 10 s / silent 50 s; silence with the up button; auto-resets when temperature returns to normal.", "source": { "section": "III.D.2", "page": "39" } },
+    { "fact": "Freezer setpoint range -15°F to +12°F (-26°C to -11°C), factory default -4°F (-20°C); compressor differential ±3°F around setpoint.", "source": { "section": "III.B.2", "page": "36" } },
+    { "fact": "Evaporator frozen up causes: dirty evaporator, evap fan binding/defective, defrost thermistor out of position/defective, control module, compressor relay, low charge or restriction (TXV, cap tube, drier), defrost heater defective, defrost thermostat open.", "source": { "section": "II.E.2", "page": "30" } },
+    { "fact": "Manual defrost on integrated display: press the manual defrost button briefly; defrost icon and \"dEF\" appear.", "source": { "section": "III.C.2", "page": "37" } },
+    { "fact": "If DH/DrH don't energize in defrost: check 115VAC at CM H4 (O) to neutral (W). None means replace CM. If present, check DT continuity; if open let cool and reset, if it doesn't close replace DT; if closed check DH/DrH amp draw and continuity.", "source": { "section": "II.B.2b", "page": "24" } },
+    { "fact": "Thermistor check: sensor in ice water 2–3 min; normal resistance 16.0–16.7 kΩ.", "source": { "section": "II.D", "page": "28" } },
+    { "fact": "Freezer defrost initiates when DTh is at or below 32°F (0°C) and 4 hr cumulative compressor run time is met; terminates when DTh reaches 59°F (15°C); 5 min minimum, 1 hr maximum.", "source": { "section": "II.B.2b step 9", "page": "23" } },
+    { "fact": "After a manual defrost terminates, compressor, condenser fan and evap fans restart together after a 3-min delay, and the temperature display returns after 15 min. After an automatic defrost, evap fans wait up to 7 min (earlier if DTh reaches 25°F) and the display returns after 18 min.", "source": { "section": "II.B.2b step 9", "page": "23" } },
+    { "fact": "If the freezer defrost thermistor is out of range (E02), defrost still initiates every 4 hr of compressor run time and terminates based on the cabinet thermistor.", "source": { "section": "II.D", "page": "28" } },
+    { "fact": "CF1B-FG/FGY/FS/HS: 115/60/1, 9 A, R-404A 8 oz, design pressure 450 PSIG high / 250 PSIG low.", "source": { "section": "VIII.A", "page": "48" } }
+  ]
+}

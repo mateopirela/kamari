@@ -1,0 +1,113 @@
+{
+  "schema_version": 1,
+  "id": "ice-o-matic-ice0500-no-harvest",
+  "equipment": {
+    "manufacturer": "Ice-O-Matic",
+    "model": "ICE0500HA5",
+    "family": "ICE Series cubers (ICE0250 through ICE2100), single evaporator, self-contained air-cooled",
+    "category": "Ice machine",
+    "manual": "manuals/ICE-ICE0250-ICE2100_sm.pdf"
+  },
+  "scenario": {
+    "reported_issue": "Ice machine stopped dropping ice; evaporator covered in one thick slab.",
+    "symptom": "Machine does not enter harvest. Suction pulls below the timer initiate cut-in, but the manual purge switch does not energize the purge valve.",
+    "root_cause": "High temperature safety control failed open during the freeze cycle, so relay 1 can't energize and the machine never enters harvest.",
+    "resolution": "Replaced high temperature safety control, cleared the evaporator, confirmed harvest and 1/8 in. bridge thickness.",
+    "difficulty": "moderate"
+  },
+  "conversation": [
+    {
+      "turn": 1,
+      "role": "user",
+      "text": "Ice-O-Matic ICE0500HA5, air cooled half cube. Bin's empty, evaporator has one big slab of ice on it, way past normal cube size. Machine is still running in freeze."
+    },
+    {
+      "turn": 2,
+      "role": "agent",
+      "text": "That's the \"Machine Does Not Enter Harvest\" troubleshooting tree. Start at the top: does the suction pressure drop below the timer initiate cut-in? For an ICE0500*A5 the spec table gives a timer initiate setting of 37 psig (back pressure about 55–37, head pressure 217–400, R-404A, 25 oz charge). Put a low-side gauge on it and tell me where suction ends up.",
+      "sources": [
+        "Ice-O-Matic 11-1000 Troubleshooting Trees, Machine Does Not Enter Harvest, p. C14",
+        "Ice-O-Matic 11-1000 Specifications, ICE0500*A5, p. I2"
+      ]
+    },
+    {
+      "turn": 3,
+      "role": "user",
+      "text": "Suction's sitting at 33 psi. Freeze pattern across the plate looked even before it slabbed over."
+    },
+    {
+      "turn": 4,
+      "role": "agent",
+      "text": "Suction gets below cut-in, so we skip the low-side branch of the tree (freeze pattern, purge and hot gas valve leaks, weak compressor, overcharge, TXV). The timer initiate should be closing. Next question in the tree: does the manual purge switch energize the purge valve? Flip it and listen for the valve and watch for water going to drain.",
+      "sources": ["Ice-O-Matic 11-1000 Troubleshooting Trees, Machine Does Not Enter Harvest, p. C14"]
+    },
+    {
+      "turn": 5,
+      "role": "user",
+      "text": "Nothing. Purge valve doesn't click, no water to drain."
+    },
+    {
+      "turn": 6,
+      "role": "agent",
+      "text": "The tree points to the high temperature safety control being open. It's a thermal disc clamped to the suction line near the TXV thermal bulb. It opens at 120°F (48.8°C) and closes at 80°F (26.6°C). If it fails open during freeze, the relays can't energize and the machine won't enter harvest, which is exactly this symptom.\n\nThe suction line is ice cold right now, so a good control would be closed. Turn the machine off, disconnect power, remove the control and check it with an ohmmeter.",
+      "sources": ["Ice-O-Matic 11-1000 Electrical System, High Temperature Safety Control, p. F8"]
+    },
+    {
+      "turn": 7,
+      "role": "user",
+      "text": "Took it off the suction line. Open, infinite ohms, and it's been sitting at maybe 40 degrees on that line."
+    },
+    {
+      "turn": 8,
+      "role": "agent",
+      "text": "Confirmed defective. Open well below its 80°F close point. Replace it in the same spot on the suction line near the expansion valve bulb, clamped firmly. Don't run the machine without it, even to test: the manual warns this can damage the machine and voids the warranty.\n\nOn this model the control sits on the suction line, so the 120/80°F spec applies. The 180/120°F version is only on models where it's mounted on the hot gas valve outlet tube.",
+      "sources": ["Ice-O-Matic 11-1000 Electrical System, High Temperature Safety Control (and Notes 1–2), p. F8"]
+    },
+    {
+      "turn": 9,
+      "role": "user",
+      "text": "New safety's on. Let the slab melt off, restarted in ICE. It went to harvest about 14 minutes in, harvest motor turned, slab dropped, back into freeze."
+    },
+    {
+      "turn": 10,
+      "role": "agent",
+      "text": "That's within the 13–16 minute cycle time listed for this model. Two last checks:\n• Bridge thickness: on ICE0400 and larger it should be about 1/8 in. (3 mm). If it's off, adjust the freeze timer DIP switches, not the timer initiate. Factory settings are 64 + 128 for half cube.\n• Bin switch: swing the curtain open and bring it back slowly. The switch should close when the bottom edge of the curtain is even with the outer edge of the water trough.",
+      "sources": [
+        "Ice-O-Matic 11-1000 Specifications, ICE0500*A5 cycle time, p. I2",
+        "Ice-O-Matic 11-1000 Electrical System, Freeze Timer, p. F4",
+        "Ice-O-Matic 11-1000 Electrical System, Bin Control Adjustment, p. F9"
+      ]
+    },
+    {
+      "turn": 11,
+      "role": "user",
+      "text": "Bridge is right at an eighth, timer still on factory 64 and 128. Bin switch closes where it should. About an hour on site."
+    },
+    {
+      "turn": 12,
+      "role": "agent",
+      "text": "All set. Summary: no-harvest caused by a high temperature safety control failed open (infinite Ω at about 40°F); replaced it, harvest restored at a 14-minute cycle, 1/8 in. bridge on factory timer settings, bin switch adjustment confirmed."
+    }
+  ],
+  "expected_notes": [
+    { "kind": "finding", "text": "Machine stuck in freeze; single thick slab on evaporator, bin empty" },
+    { "kind": "measurement", "text": "Suction pressure 33 psig, below 37 psig timer initiate cut-in" },
+    { "kind": "finding", "text": "Even freeze pattern before slab formed" },
+    { "kind": "finding", "text": "Manual purge switch does not energize purge valve" },
+    { "kind": "measurement", "text": "High temperature safety control open (infinite Ω) at ~40°F on suction line" },
+    { "kind": "action", "text": "Replaced high temperature safety control on suction line near TXV bulb" },
+    { "kind": "part", "text": "High temperature safety control (120°F open / 80°F close), fitted" },
+    { "kind": "measurement", "text": "First cycle entered harvest at ~14 min; slab released" },
+    { "kind": "finding", "text": "Bridge thickness 1/8 in. on factory timer 64 + 128; bin switch adjustment correct", "minutes": 60 }
+  ],
+  "knowledge": [
+    { "fact": "Machine Does Not Enter Harvest tree: if suction drops below the timer initiate cut-in, check whether the manual purge switch energizes the purge valve; if not, the high temperature safety control may be open. If it does, check timer 1 setting and operation, then timer 2, then relay 1 or its base.", "source": { "section": "Troubleshooting Trees", "page": "C14" } },
+    { "fact": "If suction does not drop below timer initiate cut-in with an uneven freeze pattern, check the purge valve for leaking or obstruction, then the hot gas valve; with an even pattern, check for a weak compressor, overcharge, and TXVs stuck open.", "source": { "section": "Troubleshooting Trees", "page": "C14" } },
+    { "fact": "High temperature safety control: thermal disc on the suction line near the TXV bulb, opens at 120°F (48.8°C), closes at 80°F (26.6°C); failed open during freeze prevents harvest. Verify with an ohmmeter after removal. Never operate the machine without it.", "source": { "section": "Electrical System", "page": "F8" } },
+    { "fact": "ICE0500R3, ICE0606R3, ICE0806R3 and ICE1006R3 high temperature safety opens at 120°F and closes at 100°F; when mounted on the hot gas valve outlet tube it opens at 180°F and closes at 120°F and is wired in series with the contactor.", "source": { "section": "Electrical System", "page": "F8" } },
+    { "fact": "ICE0500*A5: R-404A, 25 oz, back pressure approx. 55–37 psig, head 217–400 psig, timer initiate setting 37 psig, cycle time 13–16 min, batch weight 5.5 lb, 115-60-1.", "source": { "section": "Specifications", "page": "I2" } },
+    { "fact": "Timer initiate is a low-pressure control that closes on falling suction pressure; check it with a voltmeter across terminals 1 and 2 (line voltage until it closes, then zero). Counterclockwise lowers the cut-in, clockwise raises it.", "source": { "section": "Electrical System, Timer Initiate", "page": "F3" } },
+    { "fact": "Bridge thickness: about 3/16 in. (5 mm) on ICEU, ICE0250 and ICE0305; about 1/8 in. (3 mm) on ICE0400 and larger. Adjust bridge thickness with the freeze timer, not the timer initiate. Factory timer: 64 + 128 half cube, 128 + 256 full cube.", "source": { "section": "Electrical System, Freeze Timer", "page": "F4" } },
+    { "fact": "Bin switch adjustment: the switch should close when the bottom edge of the curtain is even with the outer edge of the water trough.", "source": { "section": "Electrical System, Bin Control Adjustment", "page": "F9" } }
+  ]
+}
