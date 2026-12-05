@@ -5,13 +5,14 @@
  * eval-data/GUIDE.md), then:
  *
  *   node eval-data/check-conversations.mjs
+ *   node eval-data/check-conversations.mjs conversation-logs   # another folder
  *
  * Exits 1 when any file has a problem.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
-const DIR = "eval-data/conversations";
+const DIR = process.argv[2] ?? "eval-data/conversations";
 const files = readdirSync(DIR).filter((f) => f.endsWith(".json"));
 let failed = 0;
 

@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "log-conversations": "node scripts/log-conversations.mjs"
   },
   "dependencies": {
     "@anthropic-ai/bedrock-sdk": "^1.2.1",

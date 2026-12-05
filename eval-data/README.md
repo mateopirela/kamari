@@ -20,6 +20,9 @@ section and page. Use them to:
 | [`conversations/turbochef-g5-f2-low-temp.json`](conversations/turbochef-g5-f2-low-temp.json) | TurboChef G5 rapid cook oven | F2 Low Temp | Convection element open |
 | [`conversations/merrychef-ec402s-magnetron-overheat.json`](conversations/merrychef-ec402s-magnetron-overheat.json) | Merrychef EC402s combi oven | Magnetron 1 Overheat | Cooling fan failed, filters blocked |
 
+Real conversations from finished repairs are converted to this same format
+in [`conversation-logs/`](../conversation-logs/README.md).
+
 ## Format
 
 In brief (the schema and the guide are authoritative):
