@@ -1,0 +1,76 @@
+import json
+import re
+
+import pytest
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExporter, SpanExportResult
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+import manual_finder.telemetry as telemetry
+from manual_finder.agent import find_manual
+from manual_finder.telemetry import clip, setup_tracing
+
+from test_agent import (  # noqa: F401 - fixtures and fakes from Task 6
+    JudgeModel, ScriptedModel, call, env, final, run, settings, verdict, PDF_URL,
+)
+
+KEY = "ls-secret-key-123"
+
+
+@pytest.fixture(scope="session")
+def mem():
+    exporter = InMemorySpanExporter()
+    provider = setup_tracing(settings(langsmith_api_key=KEY), exporter=exporter)
+    assert provider is not None
+    assert setup_tracing(settings(langsmith_api_key=KEY)) is provider  # idempotent
+    return exporter
+
+
+@pytest.fixture
+def spans(mem):
+    mem.clear()
+    return mem
+
+
+def happy(env):
+    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
+    return run(env, am, JudgeModel(verdict()))
+
+
+def test_no_key_warns_and_runs(env, capsys):
+    assert setup_tracing(settings(langsmith_api_key=None)) is None
+    err = capsys.readouterr().err
+    assert len([ln for ln in err.splitlines() if ln.strip()]) == 1
+    assert "LANGSMITH_API_KEY" in err
+    assert happy(env).outcome == "accepted"
+
+
+def test_spans_emitted(env, spans):
+    r = happy(env)
+    finished = spans.get_finished_spans()
+    names = {s.name for s in finished}
+    assert {"manual_finder.lookup", "search.serpapi", "judge.stage1", "judge.stage2"} <= names
+    root = next(s for s in finished if s.name == "manual_finder.lookup")
+    assert root.attributes["outcome"] == "accepted"
+    assert root.attributes["kind"] == "service"
+    assert re.fullmatch(r"[0-9a-f]{32}", r.trace_id)
+    assert r.trace_id == format(root.context.trace_id, "032x")
+
+
+def test_no_secrets_in_spans(env, spans):
+    happy(env)
+    for s in spans.get_finished_spans():
+        for v in s.attributes.values():
+            assert "api_key" not in str(v) and KEY not in str(v) and "k&" not in str(v)
+
+
+def test_clip():
+    assert len(clip("x" * 5000)) == 4000
+
+
+def test_exporter_failure_does_not_break_lookup(env, mem):
+    class Boom(SpanExporter):
+        def export(self, spans):
+            raise RuntimeError("langsmith unreachable")
+
+    telemetry._provider.add_span_processor(SimpleSpanProcessor(Boom()))
+    assert happy(env).outcome == "accepted"

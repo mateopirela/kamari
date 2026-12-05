@@ -18,6 +18,7 @@ from manual_finder.judge import Judge, JudgeRejected, normalize_model, pdf_info
 from manual_finder.prompts import AGENT_PROMPT
 from manual_finder.providers import SearchError, make_provider
 from manual_finder.result import ManualResult
+from manual_finder.telemetry import clip, trace_id_hex, tracer
 from manual_finder.tools import (
     MANUFACTURER_DOMAINS,
     Candidate,
@@ -33,18 +34,26 @@ DEFAULT_DOWNLOADS = Path(__file__).resolve().parents[2] / "downloads"
 class _TrackedProvider:
     """Counts search attempts and failures so provider outages can be told apart."""
 
-    def __init__(self, inner: Any):
+    def __init__(self, inner: Any, name: str = "search"):
         self._inner = inner
+        self._name = name
         self.attempts = 0
         self.errors = 0
 
     def search(self, query: str, n: int = 10):
         self.attempts += 1
-        try:
-            return self._inner.search(query, n)
-        except SearchError:
-            self.errors += 1
-            raise
+        # Only the query, hit count and error class are recorded: never URLs or keys.
+        with tracer.start_as_current_span(f"search.{self._name}") as span:
+            span.set_attribute("query", clip(query))
+            try:
+                hits = self._inner.search(query, n)
+            except Exception as exc:
+                if isinstance(exc, SearchError):
+                    self.errors += 1
+                span.set_attribute("error", exc.__class__.__name__)
+                raise
+            span.set_attribute("hits", len(hits))
+            return hits
 
 
 def _task(brand: str, model: str, category: str | None) -> str:
@@ -64,7 +73,7 @@ def _model(factory: Any, model_id: str, settings: Settings) -> Any:
     return factory(model_id=model_id)
 
 
-def find_manual(
+def _find_manual(
     brand: str,
     model: str,
     category: str | None,
@@ -78,7 +87,7 @@ def find_manual(
     run_dir = (downloads_root or DEFAULT_DOWNLOADS) / f"{stamp}-{normalize_model(model)}"
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    provider = _TrackedProvider(make_provider(settings))
+    provider = _TrackedProvider(make_provider(settings), settings.search_provider)
     state = RunState(run_dir=run_dir)
     judge = Judge(_model(model_factory, settings.judge_model, settings), brand, model, state)
     accepted: dict[str, Any] = {}
@@ -134,7 +143,9 @@ def find_manual(
         )
 
     # Icecat owner manual first; the judge decides whether it is good enough.
-    ice = try_icecat(brand, model, run_dir, settings)
+    with tracer.start_as_current_span("icecat.lookup") as ice_span:
+        ice = try_icecat(brand, model, run_dir, settings)
+        ice_span.set_attribute("found", ice is not None)
     if ice is not None:
         pages, text = pdf_info(ice)
         preview = " ".join(text.split())[:300]
@@ -161,3 +172,30 @@ def find_manual(
     except Exception:  # noqa: BLE001 - map through the result rules, never crash
         agent_failed = True
     return finish()
+
+
+def find_manual(
+    brand: str,
+    model: str,
+    category: str | None,
+    settings: Settings,
+    *,
+    model_factory: Any = LiteLLMModel,
+    downloads_root: Path | None = None,
+) -> ManualResult:
+    with tracer.start_as_current_span("manual_finder.lookup") as root:
+        root.set_attribute("brand", clip(brand))
+        root.set_attribute("model", clip(model))
+        root.set_attribute("category", category or "")
+        root.set_attribute("search_provider", settings.search_provider)
+        root.set_attribute("agent_model", settings.agent_model)
+        root.set_attribute("judge_model", settings.judge_model)
+        result = _find_manual(
+            brand, model, category, settings,
+            model_factory=model_factory, downloads_root=downloads_root,
+        )
+        root.set_attribute("outcome", result.outcome)
+        root.set_attribute("kind", result.kind or "")
+        root.set_attribute("source_url", clip(result.source_url or ""))
+        result.trace_id = trace_id_hex(root)
+        return result

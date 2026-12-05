@@ -9,11 +9,12 @@ import sys
 import math
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from manual_finder.prompts import JUDGE_PROMPT, JUDGE_TEXT_BLOCK
+from manual_finder.telemetry import clip, tracer
 
 if TYPE_CHECKING:
     from smolagents.models import Model
@@ -217,7 +218,7 @@ class Judge:
         self.state = state
         self.last_verdict: JudgeVerdict | None = None
 
-    def stage2(self, candidate: "Candidate", s1: Stage1Result) -> JudgeVerdict:
+    def _stage2(self, candidate: "Candidate", s1: Stage1Result) -> JudgeVerdict:
         prompt = JUDGE_PROMPT.format(brand=self.brand, model=self.model_number)
         content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
         if s1.has_text:
@@ -242,6 +243,12 @@ class Judge:
         self.state.judge_errors += 1
         raise JudgeRejected("judge temporarily unavailable; resubmit the same candidate_id")
 
+    def stage2(self, candidate: "Candidate", s1: Stage1Result) -> JudgeVerdict:
+        with tracer.start_as_current_span("judge.stage2") as span:
+            v = self._stage2(candidate, s1)
+            span.set_attribute("verdict", clip(json.dumps(asdict(v))))
+            return v
+
     def _reject(self, reason: str) -> JudgeRejected:
         self.state.rejections.append(reason)
         return JudgeRejected(reason)
@@ -258,7 +265,13 @@ class Judge:
         candidate = self.state.candidates.get(cid) if isinstance(cid, str) else None
         if candidate is None:
             raise self._reject("unknown candidate_id")
-        s1 = stage1(candidate.path, self.model_number)
+        with tracer.start_as_current_span("judge.stage1") as span:
+            s1 = stage1(candidate.path, self.model_number)
+            span.set_attribute("ok", s1.ok)
+            span.set_attribute("pages", s1.pages if s1.pages is not None else -1)
+            span.set_attribute("has_text", s1.has_text)
+            span.set_attribute("model_found", s1.model_found)
+            span.set_attribute("reason", clip(s1.reason or ""))
         if not s1.ok:
             reason = s1.reason
             if s1.has_text and not s1.model_found:
