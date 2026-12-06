@@ -24,6 +24,7 @@ import { createClient } from "@aws-amplifygen3/backend-client-js";
 import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { pageRows, readDocText } from "../src/lib/doc-text.ts";
+import { hash, indexDocument, verifiedManual } from "../src/lib/manual-index.ts";
 
 const CATEGORIES = ["Oven", "Refrigeration", "Ice machine", "Fryer", "Dishwasher", "Control board", "Other"];
 
@@ -87,7 +88,9 @@ function entries() {
   });
 }
 
-const db = createClient(backendUrl, { awsCredentialsProvider: fromNodeProviderChain() });
+const db = createClient(backendUrl, {
+  awsCredentialsProvider: fromNodeProviderChain(), db: { timeout: 15000, retry: false },
+});
 const bucket = process.env.BUCKET_NAME;
 const s3 = bucket ? new S3Client({ region: process.env.BUCKET_REGION ?? process.env.AWS_REGION }) : null;
 if (!bucket) console.warn("BUCKET_NAME is not set: loading text only, the files will not be stored.");
@@ -146,6 +149,11 @@ for (const entry of entries()) {
       }
     }
     console.log(`added ${fileName}: ${rows.length} of ${pages?.length ?? 0} pages with text${key ? "" : " (file not stored)"}`);
+    const indexed = await indexDocument(db, {
+      id, title: entry.title, pages: pages ?? [], documentHash: hash(bytes),
+      verified: verifiedManual(bytes, fileName),
+    });
+    console.log(`hybrid index ${fileName}: ${indexed.status} (${indexed.chunks} chunks)`);
   } catch (e) {
     failed++;
     console.error(`failed ${fileName}: ${e instanceof Error ? e.message : e}`);

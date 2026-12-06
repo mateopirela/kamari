@@ -11,6 +11,7 @@ import {
   UPLOAD_ID,
 } from "@/lib/docs-server";
 import { refuse } from "@/lib/percia-auth";
+import { indexUploadedManual } from "@/lib/manual-index-server";
 
 const ROWS_PER_INSERT = 50;
 
@@ -75,7 +76,10 @@ export async function POST(request: Request) {
       return Response.json({ id, pages: pages?.length ?? 0, readable: i, partial: true });
     }
   }
-  return Response.json({ id, pages: pages?.length ?? 0, readable: rows.length });
+  const indexing = pages?.length
+    ? await indexUploadedManual(id, title, fileName, bytes, pages)
+    : "empty";
+  return Response.json({ id, pages: pages?.length ?? 0, readable: rows.length, indexing });
 }
 
 /** Removes a document and its file (`?id=`). Row level security lets only the owner do it. */

@@ -3,6 +3,9 @@ import { answer, type AgentResult } from "@/lib/agent-server";
 import type { KnowledgeDoc, Repair } from "@/lib/data";
 import { callerDb } from "@/lib/db-server";
 import { refuse } from "@/lib/percia-auth";
+import { hybridEnabled } from "@/lib/manual-index";
+import { retrieveManuals } from "@/lib/manual-retrieval";
+import { docStorageConfigured, docUrl } from "@/lib/docs-server";
 import {
   askTechnician,
   loadCatalog,
@@ -18,10 +21,6 @@ const fail = (status: number, code: string, message: string) =>
 
 const MAX_IMAGES = 4;
 const MAX_HISTORY = 30;
-/** Pages of stored files given to the agent per question, and how much of each. */
-const MAX_PAGES = 6;
-const MAX_PAGE_CHARS = 6000;
-
 /* eslint-disable @typescript-eslint/no-explicit-any -- untyped Data API rows */
 type Row = Record<string, any>;
 
@@ -115,6 +114,36 @@ export async function POST(request: Request) {
     .slice(-8);
 
   const equipment = resolveEquipment(repair.device, loadCatalog());
+  const useHybrid = hybridEnabled();
+  // Retrieve once, as the signed-in caller, before choosing the answer model.
+  const retrieval = await retrieveManuals(db, {
+    query: [question, repair.device, repair.issue, ...observations.slice(-2)]
+      .join("\n").slice(0, 2000),
+    category: repair.category,
+    equipment: useHybrid ? equipment : null,
+    docs,
+  });
+  if (useHybrid) {
+    console.info("Manual retrieval", {
+      mode: retrieval.mode, documents: Object.keys(retrieval.excerpts).length,
+      evidencePages: retrieval.evidence.length,
+    });
+    const links = new Map<string, string>();
+    if (docStorageConfigured()) {
+      await Promise.all([...new Set(retrieval.evidence.map((e) => e.document_id))].map(async (id) => {
+        // These rows were already read as the caller: signing cannot widen access.
+        const source = (docsRes.data as Row[]).find((d) => d.id === id);
+        if (source?.s3_key) {
+          try { links.set(id, await docUrl(source.s3_key, source.file_name ?? "document")); }
+          catch { console.warn("Manual PDF link unavailable"); }
+        }
+      }));
+    }
+    for (const evidence of retrieval.evidence) {
+      const url = links.get(evidence.document_id);
+      if (url) evidence.document_url = `${url}#page=${evidence.pdf_page}`;
+    }
+  }
   let result: AgentResult | null = null;
   let sourceIds: string[] = [];
   let loggedSources: { id: string; title: string; pages: number[] }[] = [];
@@ -132,6 +161,13 @@ export async function POST(request: Request) {
       question,
       observations,
       equipment,
+      ...(useHybrid ? {
+        knowledge: {
+          status: retrieval.mode === "unavailable" ? "failed" as const :
+            retrieval.evidence.length ? "ready" as const : "missing" as const,
+          evidence: retrieval.evidence,
+        },
+      } : {}),
     });
     technicianSources = tech.technicianSources;
     if (tech.ok) {
@@ -163,19 +199,9 @@ export async function POST(request: Request) {
   }
 
   if (!result) {
-    const byTitle = searchKnowledge(docs, repair, question, 5);
-
-    // What the stored files actually say: the pages that best match the
-    // equipment, the reported issue and this question.
-    const pagesRes = await db.rpc("search_doc_pages", {
-      question: `${repair.device} ${repair.issue} ${question}`.slice(0, 2000),
-      equipment_category: repair.category,
-      max_results: MAX_PAGES,
-    });
-    if (pagesRes.error) console.error("Document page search failed", pagesRes.error);
-    const excerpts: Record<string, { page: number; text: string }[]> = {};
-    for (const p of (pagesRes.data as Row[] | null) ?? [])
-      (excerpts[p.doc_id] ??= []).push({ page: p.page, text: String(p.content).slice(0, MAX_PAGE_CHARS) });
+    // Never smuggle another model's content in through a title-search fallback.
+    const byTitle = useHybrid && equipment ? [] : searchKnowledge(docs, repair, question, 5);
+    const excerpts = retrieval.excerpts;
     const found = [
       ...docs.filter((d) => excerpts[d.id]),
       ...byTitle.filter((d) => !excerpts[d.id]),

@@ -9,6 +9,9 @@
     "lint": "eslint",
     "log-conversations": "node scripts/log-conversations.mjs",
     "test:technician-bridge": "node --experimental-strip-types --test tests/technician-agent.test.mts",
+    "test:retrieval": "node --experimental-strip-types --test tests/manual-retrieval.test.mts",
+    "backfill:manuals": "node --experimental-strip-types scripts/backfill-manual-index.mjs",
+    "eval:retrieval": "node --experimental-strip-types scripts/eval-manual-retrieval.mjs",
     "export-conversation-logs": "node scripts/export-conversation-logs.mjs"
   },
   "dependencies": {

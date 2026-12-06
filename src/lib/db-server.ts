@@ -9,7 +9,7 @@ export function callerDb(request: Request) {
   return createClient(
     process.env.AMPLIFY_BACKEND_URL!,
     process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY!,
-    { webTokenProvider: async () => token },
+    { webTokenProvider: async () => token, db: { timeout: 10000, retry: false } },
   );
 }
 

@@ -1,7 +1,7 @@
 """Read-only knowledge boundary and local PDF fallback; no evaluation data imports.
 
-The local adapter uses BM25, not embeddings. A future ingest adapter implements
-the same lookup boundary using strict hybrid search and published versions.
+The local adapter uses BM25, not embeddings. SuppliedKnowledge admits only the
+caller-scoped, hybrid-retrieved evidence selected by the application server.
 """
 
 from __future__ import annotations
@@ -71,6 +71,46 @@ class KnowledgeStore(Protocol):
         self, equipment: Equipment, query: str, *,
         limit: int = 8, preferred_ids: Sequence[str] = (),
     ) -> Lookup: ...
+
+
+class SuppliedKnowledge:
+    """Already-ranked, caller-authorized evidence from the web server.
+
+    Never falls back to local files or lets preferred IDs widen the corpus.
+    """
+
+    preselected = True
+
+    def __init__(self, evidence: Sequence[Evidence], status: str = "ready") -> None:
+        if status not in {"ready", "missing", "failed"}:
+            raise ValueError("invalid supplied knowledge status")
+        if len(evidence) > 12 or sum(len(e.text) for e in evidence) > 48000:
+            raise ValueError("supplied evidence budget exceeded")
+        if len({e.evidence_id for e in evidence}) != len(evidence):
+            raise ValueError("duplicate supplied evidence IDs")
+        self.evidence = tuple(evidence)
+        self.status = status
+
+    def outline(self, equipment: Equipment) -> str:
+        return ""
+
+    def lookup(
+        self, equipment: Equipment, query: str, *,
+        limit: int = 8, preferred_ids: Sequence[str] = (),
+    ) -> Lookup:
+        if self.status == "failed":
+            return Lookup("failed", message="Server knowledge retrieval is unavailable.")
+        candidates = tuple(
+            e for e in self.evidence
+            if identity(equipment.model_number) in {identity(m) for m in e.models}
+            and (not equipment.brand or identity(e.brand) == identity(equipment.brand))
+        )
+        if len({identity(e.brand) for e in candidates}) > 1:
+            return Lookup("ambiguous", message="Which manufacturer made this model?")
+        if self.status == "missing" or not candidates:
+            return Lookup("missing", message="No verified manual passage covers this model and question.")
+        # Preserve the server's bounded parent context, including safety pages.
+        return Lookup("ready", candidates)
 
 
 class LocalPdfKnowledge:

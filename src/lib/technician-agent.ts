@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { KnowledgeDoc } from "./data";
 import type { AgentResult, TurnLog } from "./agent-server";
+import type { ManualEvidence } from "./manual-retrieval.ts";
 
 const REPO_ROOT = path.resolve(process.cwd());
 const DEFAULT_PROJECT = path.join(REPO_ROOT, "agents", "technician");
@@ -31,7 +32,7 @@ const DEFAULT_CATALOG = path.join(
 
 /** Stable hash for agent_turns.system_sha; groups turns by integration version. */
 export const TECHNICIAN_SYSTEM_SHA = createHash("sha256")
-  .update("technician-agent-web-v1")
+  .update("technician-agent-web-v2-hybrid-evidence")
   .digest("hex");
 
 export interface CatalogEntry {
@@ -51,6 +52,7 @@ export interface EquipmentMatch {
 }
 
 export interface TechnicianSource {
+  document_id?: string;
   evidence_id: string;
   manual_key: string;
   title: string;
@@ -102,6 +104,8 @@ export interface TechnicianAskInput {
   /** Prior technician-reported observations only (user chat / notes). */
   observations: string[];
   equipment: EquipmentMatch;
+  /** Only caller-scoped server retrieval may provide this; never HTTP input. */
+  knowledge?: { status: "ready" | "missing" | "failed"; evidence: ManualEvidence[] };
 }
 
 /** Same identity rules as agents/technician knowledge.identity(). */
@@ -134,7 +138,13 @@ export function resolveEquipment(
   for (const entry of catalog) {
     for (const model of entry.models) {
       const id = identity(model);
-      if (id && hay.includes(id)) hits.push({ entry, model, len: id.length });
+      // Permit formatting separators INSIDE a model, not a prefix match such
+      // as G5 in G500 or CF1B-FS in an unverified CF1B-FS-X variant.
+      const pattern = id.split("").join("[\\s._/-]*");
+      const exact = id && new RegExp(
+        `(?:^|[^A-Za-z0-9_/-])${pattern}(?=$|[^A-Za-z0-9_/-])`, "i",
+      ).test(device);
+      if (exact) hits.push({ entry, model, len: id.length });
     }
   }
   if (!hits.length) return null;
@@ -145,8 +155,10 @@ export function resolveEquipment(
   if (models.size !== 1) return null;
   const hit = top[0];
   // Prefer a brand that also appears in the device string when several docs share a model.
-  const brandHit =
-    top.find((h) => identity(device).includes(identity(h.entry.brand))) ?? hit;
+  const namedBrands = top.filter((h) => hay.includes(identity(h.entry.brand)));
+  const brands = new Set((namedBrands.length ? namedBrands : top).map((h) => identity(h.entry.brand)));
+  if (brands.size !== 1) return null;
+  const brandHit = namedBrands[0] ?? hit;
   return {
     modelNumber: brandHit.model,
     brand: brandHit.entry.brand,
@@ -235,6 +247,11 @@ export function mapSourcesToDocs(
 ): string[] {
   const ids: string[] = [];
   for (const source of sources) {
+    if (source.document_id) {
+      if (docs.some((d) => d.id === source.document_id) && !ids.includes(source.document_id))
+        ids.push(source.document_id);
+      continue;
+    }
     const titleId = identity(source.title);
     const keyId = identity(source.manual_key);
     const brandId = identity(source.brand);
@@ -358,6 +375,7 @@ export async function askTechnician(input: TechnicianAskInput): Promise<
       .filter(Boolean)
       .slice(-8)
       .map((o) => o.slice(0, 1500)),
+    ...(input.knowledge ? { knowledge: input.knowledge } : {}),
   };
 
   const args = [
@@ -381,6 +399,7 @@ export async function askTechnician(input: TechnicianAskInput): Promise<
     "ask",
     "--json-stdin",
     "--no-memory",
+    ...(input.knowledge ? ["--supplied-evidence"] : []),
   ];
 
   const timeoutMs =

@@ -61,6 +61,16 @@ describe("resolveEquipment", () => {
   it("returns null when nothing matches", () => {
     assert.equal(resolveEquipment("Rational iCombi Pro 10-1/1", CATALOG), null);
   });
+  it("does not guess a shorter model or an unverified suffix variant", () => {
+    assert.equal(resolveEquipment("TurboChef G500", CATALOG), null);
+    assert.equal(resolveEquipment("TurboChef G5-X", CATALOG), null);
+    assert.equal(resolveEquipment("Merrychef EC-402s", CATALOG)?.modelNumber, "EC402s");
+  });
+  it("requires a brand when the same model belongs to multiple manufacturers", () => {
+    const shared = [...CATALOG, { ...CATALOG[1], brand: "Other" }];
+    assert.equal(resolveEquipment("G5 oven", shared), null);
+    assert.equal(resolveEquipment("Other G5 oven", shared)?.brand, "Other");
+  });
 });
 
 describe("shouldUseTechnician", () => {

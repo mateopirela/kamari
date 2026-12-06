@@ -62,7 +62,7 @@ class TechnicianAgent:
                 # Readiness is checked before spending generation tokens.
                 query = "\n".join([request.question, request.reported_issue, *context])
                 lookup = self.knowledge.lookup(request.equipment, query, limit=8)
-                if lookup.status == "ready":
+                if lookup.status == "ready" and not getattr(self.knowledge, "preselected", False):
                     rewritten = search_query(
                         self.model, request, prior,
                         outline=self.knowledge.outline(request.equipment),

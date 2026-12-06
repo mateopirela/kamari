@@ -12,9 +12,9 @@ from pydantic import ValidationError
 
 from .agent import TechnicianAgent
 from .composition import OpenAIModel
-from .contracts import Equipment, Request
+from .contracts import Equipment, Evidence, Request
 from .evaluation import evaluate
-from .knowledge import LocalPdfKnowledge
+from .knowledge import LocalPdfKnowledge, SuppliedKnowledge
 from .memory import SQLiteMemory
 
 PACKAGE = Path(__file__).resolve().parents[2]
@@ -54,6 +54,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     ask.add_argument("--memory", type=Path, default=PACKAGE / ".state" / "memory.sqlite3")
     ask.add_argument("--no-memory", action="store_true")
+    ask.add_argument(
+        "--supplied-evidence", action="store_true",
+        help="Use server-supplied knowledge in JSON stdin; never read local PDFs",
+    )
     ev = commands.add_parser("eval")
     ev.add_argument("--data", type=Path, default=Path("../eval-data"))
     ev.add_argument("--manifest", type=Path, default=PACKAGE / "eval" / "golden.json")
@@ -62,8 +66,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.env_file:
         load_dotenv(args.env_file, override=False)
     try:
-        knowledge = LocalPdfKnowledge(args.manuals, cache=args.cache, catalog=args.catalog)
-        count = knowledge.index()
+        supplied = args.command == "ask" and args.supplied_evidence
+        incoming = json.load(sys.stdin) if args.command == "ask" and args.json_stdin else None
+        if supplied:
+            if incoming is None:
+                parser.error("--supplied-evidence requires --json-stdin")
+            bundle = incoming.pop("knowledge")
+            knowledge = SuppliedKnowledge(
+                [Evidence.model_validate(e) for e in bundle["evidence"]], bundle["status"],
+            )
+            count = len(knowledge.evidence)
+        else:
+            knowledge = LocalPdfKnowledge(args.manuals, cache=args.cache, catalog=args.catalog)
+            count = knowledge.index()
         if args.command == "index":
             print(json.dumps({"indexed_pages": count}))
             return 0 if count else 1
@@ -81,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({k: v for k, v in summary.items() if k != "results"}, indent=2))
             return 0 if summary["passed"] else 1
         if args.json_stdin:
-            request = Request.model_validate(json.load(sys.stdin))
+            request = Request.model_validate(incoming)
         else:
             if not args.model_number or not args.question:
                 parser.error("model_number and question are required unless --json-stdin is set")
