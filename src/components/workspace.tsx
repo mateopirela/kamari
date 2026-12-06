@@ -170,6 +170,90 @@ function AgentChat({
     />
   );
 
+  // The whole conversation, shown in both modes so earlier answers stay reachable.
+  const thread = (
+    <>
+        {messages.map((m) => {
+          const mine = m.role === "user";
+          const sources = (m.sources ?? [])
+            .map((id) => docs.find((d) => d.id === id))
+            .filter((d): d is KnowledgeDoc => Boolean(d));
+          return (
+            <div
+              key={m.id}
+              className={`flex flex-col gap-1.5 ${mine ? "items-end" : "items-start"}`}
+            >
+              {m.images && m.images.length > 0 && (
+                <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+                  {m.images.map((src, i) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={i}
+                      src={src}
+                      alt={`Attached photo ${i + 1}`}
+                      className="size-28 rounded-xl object-cover"
+                    />
+                  ))}
+                </div>
+              )}
+              {m.text && (
+                <p
+                  className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
+                    mine
+                      ? "bg-zinc-900 text-white"
+                      : "border border-zinc-200 bg-white text-zinc-800"
+                  }`}
+                >
+                  {m.text}
+                </p>
+              )}
+              {sources.length > 0 && (
+                <div className="flex max-w-[85%] flex-wrap gap-1.5">
+                  {sources.map((d) => {
+                    const Icon = KIND_ICON[d.kind];
+                    return (
+                      <button
+                        key={d.id}
+                        onClick={() => onOpenSource(d)}
+                        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
+                      >
+                        <Icon size={12} className="shrink-0 text-zinc-400" />
+                        <span className="truncate">{d.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {m.turnId && (
+                <div className="flex gap-1">
+                  {([1, -1] as const).map((value) => {
+                    const Icon = value === 1 ? ThumbsUp : ThumbsDown;
+                    const on = m.rating === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-label={value === 1 ? "Helpful" : "Not helpful"}
+                        aria-pressed={on}
+                        onClick={() => rateTurn(m.turnId!, on ? null : value)}
+                        className={`rounded-md p-1.5 hover:bg-zinc-100 ${
+                          on ? "text-zinc-900" : "text-zinc-400"
+                        }`}
+                      >
+                        <Icon size={14} fill={on ? "currentColor" : "none"} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        {thinking && <p className="text-xs text-zinc-400">Agent is thinking…</p>}
+        <div ref={end} />
+    </>
+  );
+
   /* ---------------- Voice: an orb you talk to ---------------- */
   if (mode === "voice" && (dictation.supported || dictation.checking)) {
     const phase = dictation.listening
@@ -179,13 +263,14 @@ function AgentChat({
         : speaking
           ? "speaking"
           : "idle";
-    const last = messages[messages.length - 1];
+    // Once there is a conversation it takes the room and the orb shrinks.
+    const compact = messages.length > 0;
     const status = dictation.error
       ? dictation.error
       : {
           idle: "Tap to talk",
           listening: "Listening… tap when you're done",
-          thinking: dictation.transcribing ? "Got it…" : "Thinking…",
+          thinking: dictation.transcribing ? "Writing down what you said…" : "Thinking…",
           speaking: "Tap to stop",
         }[phase];
     const tap = () => {
@@ -196,7 +281,21 @@ function AgentChat({
 
     return (
       <section className="flex min-h-0 flex-1 flex-col">
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-y-auto px-6 py-6">
+        {compact && (
+          <div
+            aria-label="Conversation"
+            className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5"
+          >
+            {thread}
+          </div>
+        )}
+        <div
+          className={`flex flex-col items-center px-6 ${
+            compact
+              ? "shrink-0 gap-2 border-t border-zinc-200 py-3"
+              : "min-h-0 flex-1 justify-center gap-6 overflow-y-auto py-6"
+          }`}
+        >
           <button
             onClick={tap}
             disabled={phase === "thinking" || dictation.checking}
@@ -207,7 +306,9 @@ function AgentChat({
                   ? "Stop the reply"
                   : "Talk to the agent"
             }
-            className="relative flex size-44 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-4 focus-visible:ring-orange-200 disabled:cursor-default sm:size-52"
+            className={`relative flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-4 focus-visible:ring-orange-200 disabled:cursor-default ${
+              compact ? "size-20" : "size-44 sm:size-52"
+            }`}
           >
             {phase === "listening" && (
               <>
@@ -216,7 +317,7 @@ function AgentChat({
               </>
             )}
             <span
-              className={`absolute inset-4 rounded-full bg-[radial-gradient(circle_at_30%_28%,#fed7aa,#f97316_45%,#c2410c_80%)] shadow-[0_0_70px_rgba(234,88,12,0.45)] transition-all duration-500 ${
+              className={`absolute ${compact ? "inset-2" : "inset-4"} rounded-full bg-[radial-gradient(circle_at_30%_28%,#fed7aa,#f97316_45%,#c2410c_80%)] shadow-[0_0_70px_rgba(234,88,12,0.45)] transition-all duration-500 ${
                 {
                   idle: "animate-[pulse_4s_ease-in-out_infinite]",
                   listening: "scale-105",
@@ -230,11 +331,11 @@ function AgentChat({
             )}
             <span className="relative text-white">
               {phase === "listening" ? (
-                <Square size={30} />
+                <Square size={compact ? 18 : 30} />
               ) : phase === "speaking" ? (
-                <Volume2 size={36} />
+                <Volume2 size={compact ? 22 : 36} />
               ) : phase === "idle" ? (
-                <Mic size={38} />
+                <Mic size={compact ? 24 : 38} />
               ) : null}
             </span>
           </button>
@@ -246,11 +347,39 @@ function AgentChat({
             {status}
           </p>
 
-          {/* The latest reply, for when the workshop is too loud to hear it. */}
-          {last?.role === "agent" && phase !== "listening" && (
-            <p className="max-h-32 max-w-md overflow-y-auto whitespace-pre-wrap text-center text-sm leading-relaxed text-zinc-700">
-              {last.text}
-            </p>
+          {/* What the agent hears, so a bad microphone or transcription shows. */}
+          {phase === "listening" && !dictation.live && (
+            <div className="flex w-full max-w-xs flex-col items-center gap-1.5">
+              <div
+                role="meter"
+                aria-label="Microphone level"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(dictation.level * 100)}
+                className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200"
+              >
+                <div
+                  className="h-full rounded-full bg-orange-500 transition-[width] duration-100"
+                  style={{ width: `${Math.round(dictation.level * 100)}%` }}
+                />
+              </div>
+              <p className="text-xs text-zinc-400">
+                The bar moves when the microphone picks you up. Your words show when you stop.
+              </p>
+            </div>
+          )}
+          {(dictation.transcribing || (phase === "listening" && dictation.live)) && (
+            <div
+              aria-live="polite"
+              className="w-full max-w-md rounded-lg border border-zinc-200 bg-white px-3 py-2"
+            >
+              <p className="text-[11px] font-medium uppercase tracking-wide text-zinc-400">
+                {phase === "listening" ? "Hearing" : "Heard"}
+              </p>
+              <p className="mt-0.5 max-h-24 overflow-y-auto text-sm leading-relaxed text-zinc-900">
+                {phase === "listening" ? dictation.interim || "…" : "Transcribing…"}
+              </p>
+            </div>
           )}
         </div>
 
@@ -330,84 +459,7 @@ function AgentChat({
             </div>
           </div>
         )}
-        {messages.map((m) => {
-          const mine = m.role === "user";
-          const sources = (m.sources ?? [])
-            .map((id) => docs.find((d) => d.id === id))
-            .filter((d): d is KnowledgeDoc => Boolean(d));
-          return (
-            <div
-              key={m.id}
-              className={`flex flex-col gap-1.5 ${mine ? "items-end" : "items-start"}`}
-            >
-              {m.images && m.images.length > 0 && (
-                <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
-                  {m.images.map((src, i) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      key={i}
-                      src={src}
-                      alt={`Attached photo ${i + 1}`}
-                      className="size-28 rounded-xl object-cover"
-                    />
-                  ))}
-                </div>
-              )}
-              {m.text && (
-                <p
-                  className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-sm leading-relaxed ${
-                    mine
-                      ? "bg-zinc-900 text-white"
-                      : "border border-zinc-200 bg-white text-zinc-800"
-                  }`}
-                >
-                  {m.text}
-                </p>
-              )}
-              {sources.length > 0 && (
-                <div className="flex max-w-[85%] flex-wrap gap-1.5">
-                  {sources.map((d) => {
-                    const Icon = KIND_ICON[d.kind];
-                    return (
-                      <button
-                        key={d.id}
-                        onClick={() => onOpenSource(d)}
-                        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-50"
-                      >
-                        <Icon size={12} className="shrink-0 text-zinc-400" />
-                        <span className="truncate">{d.title}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {m.turnId && (
-                <div className="flex gap-1">
-                  {([1, -1] as const).map((value) => {
-                    const Icon = value === 1 ? ThumbsUp : ThumbsDown;
-                    const on = m.rating === value;
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        aria-label={value === 1 ? "Helpful" : "Not helpful"}
-                        aria-pressed={on}
-                        onClick={() => rateTurn(m.turnId!, on ? null : value)}
-                        className={`rounded-md p-1.5 hover:bg-zinc-100 ${
-                          on ? "text-zinc-900" : "text-zinc-400"
-                        }`}
-                      >
-                        <Icon size={14} fill={on ? "currentColor" : "none"} />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {thinking && <p className="text-xs text-zinc-400">Agent is thinking…</p>}
-        <div ref={end} />
+        {thread}
       </div>
 
       <form

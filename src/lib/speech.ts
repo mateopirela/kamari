@@ -82,6 +82,9 @@ const canRecord = () =>
 
 const MIC_BLOCKED =
   "Microphone access is blocked. Allow it in your browser's site settings.";
+const NOTHING_HEARD =
+  "Didn't hear anything. Check your microphone and speak a little louder.";
+const NO_WORDS = "Heard sound but couldn't make out any words. Try again.";
 
 /* How the recorder decides the speaker has finished. A noisy workshop can
    stay above the threshold, so the stop button always works too. */
@@ -104,6 +107,7 @@ export function useDictation(onFinal: (text: string) => void) {
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [interim, setInterim] = useState("");
+  const [level, setLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const session = useRef<Session | null>(null);
 
@@ -111,6 +115,8 @@ export function useDictation(onFinal: (text: string) => void) {
   useEffect(() => {
     callback.current = onFinal;
   });
+
+  const deliver = useCallback((text: string) => callback.current(text), []);
 
   const startBrowser = useCallback(() => {
     const Ctor = recognitionCtor();
@@ -120,6 +126,8 @@ export function useDictation(onFinal: (text: string) => void) {
     r.interimResults = true;
     r.continuous = false;
     let heard = "";
+    let failed = false;
+    let aborted = false;
     r.onresult = (e) => {
       let live = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -130,21 +138,31 @@ export function useDictation(onFinal: (text: string) => void) {
       setInterim(heard + live);
     };
     r.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed")
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        failed = true;
         setError(MIC_BLOCKED);
-      else if (e.error !== "no-speech" && e.error !== "aborted")
+      } else if (e.error !== "no-speech" && e.error !== "aborted") {
+        failed = true;
         setError("Couldn't hear that. Try again.");
+      }
     };
     r.onend = () => {
       session.current = null;
       setListening(false);
       setInterim("");
-      if (heard.trim()) callback.current(heard.trim());
+      if (heard.trim()) deliver(heard.trim());
+      else if (!failed && !aborted) setError(NOTHING_HEARD);
     };
-    session.current = { stop: () => r.stop(), abort: () => r.abort() };
+    session.current = {
+      stop: () => r.stop(),
+      abort: () => {
+        aborted = true;
+        r.abort();
+      },
+    };
     setListening(true);
     r.start();
-  }, []);
+  }, [deliver]);
 
   const startRecording = useCallback(async () => {
     let stream: MediaStream;
@@ -175,7 +193,9 @@ export function useDictation(onFinal: (text: string) => void) {
       let sum = 0;
       for (const s of samples) sum += ((s - 128) / 128) ** 2;
       const now = performance.now();
-      if (Math.sqrt(sum / samples.length) > LOUD) {
+      const rms = Math.sqrt(sum / samples.length);
+      setLevel(Math.min(1, rms / (LOUD * 4)));
+      if (rms > LOUD) {
         spoke = true;
         lastLoud = now;
       }
@@ -193,7 +213,9 @@ export function useDictation(onFinal: (text: string) => void) {
       audio.close();
       session.current = null;
       setListening(false);
-      if (aborted || !spoke || chunks.length === 0) return;
+      setLevel(0);
+      if (aborted) return;
+      if (!spoke || chunks.length === 0) return setError(NOTHING_HEARD);
 
       setTranscribing(true);
       try {
@@ -205,8 +227,8 @@ export function useDictation(onFinal: (text: string) => void) {
         });
         if (!res.ok) throw new Error(String(res.status));
         const { text } = (await res.json()) as { text?: string };
-        if (text?.trim()) callback.current(text.trim());
-        else setError("Couldn't make out any words. Try again.");
+        if (text?.trim()) deliver(text.trim());
+        else setError(NO_WORDS);
       } catch {
         setError("Couldn't transcribe that. Try again.");
       } finally {
@@ -223,7 +245,7 @@ export function useDictation(onFinal: (text: string) => void) {
     };
     setListening(true);
     recorder.start();
-  }, []);
+  }, [deliver]);
 
   const useCloud = cloud === true && canRecord();
 
@@ -248,6 +270,10 @@ export function useDictation(onFinal: (text: string) => void) {
     transcribing,
     /** Live transcript; only the browser engine provides one. */
     interim,
+    /** Whether `interim` updates while the speaker is still talking. */
+    live: !useCloud,
+    /** Microphone input level while recording, 0 to 1 (ElevenLabs engine only). */
+    level,
     /** What to show while busy, or null when idle. */
     busyLabel: listening ? "Listening…" : transcribing ? "Transcribing…" : null,
     error,
