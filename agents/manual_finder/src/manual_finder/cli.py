@@ -24,6 +24,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--provider", choices=sorted(VALID_PROVIDERS))
     p.add_argument("--agent-model")
     p.add_argument("--judge-model")
+    p.add_argument("--manuals-dir", help="ingest inbox for accepted manuals")
     p.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE)
     return p
 
@@ -36,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
             search_provider=args.provider,
             agent_model=args.agent_model,
             judge_model=args.judge_model,
+            manuals_dir=args.manuals_dir,
         )
     except ValueError as e:
         print(f"config error: {e}", file=sys.stderr)

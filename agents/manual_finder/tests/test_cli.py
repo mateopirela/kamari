@@ -84,3 +84,18 @@ def test_stdout_is_only_json(monkeypatch, env, capsys):
     cap = capsys.readouterr()
     assert json.loads(cap.out)["outcome"] == "accepted"
     assert "Give Feedback" in cap.err
+
+
+def test_manuals_dir_flag(monkeypatch, env, tmp_path, capsys):
+    seen = {}
+
+    def fake(brand, model, category, settings, **kw):
+        seen["s"] = settings
+        return _result("accepted")
+
+    monkeypatch.setattr(cli, "find_manual", fake)
+    monkeypatch.setenv("MANUAL_FINDER_MANUALS_DIR", str(tmp_path / "env"))
+    assert cli.main(["B", "M", "--manuals-dir", str(tmp_path / "flag"), *env]) == 0
+    assert seen["s"].manuals_dir == tmp_path / "flag"
+    assert cli.main(["B", "M", *env]) == 0
+    assert seen["s"].manuals_dir == tmp_path / "env"
