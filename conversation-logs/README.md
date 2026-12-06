@@ -20,6 +20,10 @@ When a repair is marked **done**, from its menu or by moving it on the board, th
    Claude sees only the manual pages the agent was shown, so every fact traces to a page. For TechnicianAgent turns, which log only their citations, the cited pages are read from the knowledge base (`doc_pages`).
 5. Adds one row to `conversation_logs`.
 
+**Ratings.** Each agent reply in the chat has a thumbs up and down. A rated reply's turn in the record carries `"rating": "helpful"` or `"rating": "not_helpful"`. If one turn joins several replies, it's `not_helpful` when any of them was rated down. Claude also sees the ratings, and for a reply rated not helpful it says in `source_notes` what went wrong, where the conversation or pages show it.
+
+If a reply is rated or re-rated after the repair is done, the app logs the repair again. The newest record is copied with the new ratings, without asking Claude again.
+
 The logic is in [src/lib/conversation-log.ts](../src/lib/conversation-log.ts).
 
 **Safe by design:**

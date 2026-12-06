@@ -75,6 +75,7 @@ What each part means, and the rules that keep it useful:
 **`conversation`**
 - `role` uses the same values as the `chat_messages` table: `user` is the technician, `agent` the assistant. Roles alternate. The technician speaks first and the agent last.
 - `sources` appears only on agent turns. It cites `<manual> <section>, p. <printed page>`.
+- `rating` appears only on agent turns, in logged real conversations: `helpful` or `not_helpful`, the technician's thumbs up or down on that reply in the app. If nobody rated a reply, it has no `rating`. The hand-written evals have none.
 - Technician turns are written the way people talk on site: shorthand, readings without units, the odd transcription glitch such as `[background noise]`.
 
 **`expected_notes`**
@@ -102,7 +103,7 @@ npx --yes ajv-cli@5.0.0 validate --spec=draft2020 -s eval-data/schema/diagnostic
 node eval-data/check-conversations.mjs
 ```
 
-The schema check covers structure: required fields, allowed values, and no `sources` on technician turns.
+The schema check covers structure: required fields, allowed values, and no `sources` or `rating` on technician turns.
 [`eval-data/check-conversations.mjs`](check-conversations.mjs) covers what a schema can't express:
 - `id` matches the file name
 - the manual file exists

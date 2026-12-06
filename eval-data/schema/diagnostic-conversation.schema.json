@@ -79,10 +79,14 @@
           "description": "Manual citations behind an agent turn: \"<manual> <section>, p. <page>\". Omit on user turns and on agent turns that state nothing from the manual.",
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
+        },
+        "rating": {
+          "description": "The technician's thumbs up or down on this agent reply in the app (agent_turns.rating). Omit on user turns and on replies nobody rated. If one turn joins several replies, not_helpful when any of them was rated down.",
+          "enum": ["helpful", "not_helpful"]
         }
       },
       "if": { "properties": { "role": { "const": "user" } } },
-      "then": { "not": { "required": ["sources"] } }
+      "then": { "not": { "anyOf": [{ "required": ["sources"] }, { "required": ["rating"] }] } }
     },
     "note": {
       "type": "object",
