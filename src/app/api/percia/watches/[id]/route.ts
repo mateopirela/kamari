@@ -24,11 +24,22 @@ export async function GET(request: Request, { params }: Ctx) {
   if (watch.status !== 200) return fail(watch);
   if (events.status !== 200) return fail(events);
 
-  const judging = (watch.body.judging ?? {}) as { state?: string; text?: string };
+  const judging = (watch.body.judging ?? {}) as {
+    state?: string;
+    text?: string;
+    framesReceived?: number | null;
+  };
+  // An uploaded file plays once; Percia marks the watch paused a while after.
+  const pull = (watch.body.camera as { pull?: { state?: string | null } } | null)?.pull;
   return Response.json({
+    fileDone: pull?.state === "done",
     status: watch.body.status,
     pausedReason: watch.body.pausedReason ?? null,
-    judging: { state: judging.state ?? null, text: judging.text ?? null },
+    judging: {
+      state: judging.state ?? null,
+      text: judging.text ?? null,
+      frames: judging.framesReceived ?? null,
+    },
     events: ((events.body.events ?? []) as PerciaEvent[]).map((e) => ({
       id: e.id,
       at: e.at,
