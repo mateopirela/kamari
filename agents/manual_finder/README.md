@@ -1,17 +1,97 @@
 # manual_finder
 
-An agent that finds a service (or owner's) manual PDF for a piece of kitchen equipment,
-judges whether it matches the exact model, and downloads it. Traces go to LangSmith.
+An offline CLI agent that finds a **service** (preferred) or **owner** manual PDF
+for a kitchen equipment brand + model, judges whether it matches, and downloads
+it. Accepted files land in the ingest inbox (`manuals/`) for downstream indexing.
+Traces go to LangSmith when configured.
+
+Stack overview and diagram: [`../README.md`](../README.md). Design:
+[`docs/superpowers/specs/2026-12-05-manual-finder-agent-design.md`](../../docs/superpowers/specs/2026-12-05-manual-finder-agent-design.md).
+
+## How it works
+
+1. **Icecat first** (when `ICECAT_*` tokens are set): try an owner manual via
+   `scripts/icecat_appliance_lookup.py`, then run the judge. Accept or treat as a
+   rejection and continue.
+2. **ToolCallingAgent** (smolagents + LiteLLM): works an ordered query plan with
+   `web_search`, `fetch_page`, and `download_pdf`. Untrusted page/PDF text is
+   wrapped so it is treated as data, never instructions. Private addresses are
+   blocked; redirects are re-checked each hop (max 5).
+3. **Judge gate** on every final answer `{candidate_id, claimed_kind}`:
+   - **Stage 1 (code):** parse PDF, ≥4 pages, model (or family / “all models”) in
+     the first 10 pages’ text; scans without a text layer go to stage 2 with images.
+   - **Stage 2 (LLM):** structured verdict (`is_manual`, `kind`, `brand_match`,
+     `model_match`, `confidence`, `reason`). Accept needs manual + brand match +
+     model match in `{exact, covers_model, family}` + kind in `{service, owner}` +
+     confidence ≥ 0.7. Owner and family hits are held as fallbacks until enough
+     service-focused searches run (3), then returned if nothing better is found.
+4. **Result:** JSON on stdout; scratch under `downloads/<run>/`; accepted PDFs
+   also published to the ingest inbox with a sidecar.
+
+```mermaid
+graph TD
+  CLI["CLI brand + model"] --> Find["find_manual"]
+  Find --> Ice["Icecat owner lookup"]
+  Ice -->|PDF found| Judge
+  Ice -->|miss / reject| Agent["ToolCallingAgent"]
+
+  Agent --> Search["web_search SerpAPI"]
+  Agent --> Fetch["fetch_page"]
+  Agent --> DL["download_pdf"]
+  Search --> Agent
+  Fetch --> Agent
+  DL --> Cand["candidates in downloads/run"]
+  Cand --> Agent
+  Agent -->|final_answer candidate_id| Judge["Judge"]
+
+  Judge --> S1["Stage 1 code checks"]
+  S1 -->|fail| Reject["reject + hint"]
+  S1 -->|pass| S2["Stage 2 LLM verdict"]
+  S2 -->|fail / early owner-family| Reject
+  Reject --> Agent
+  S2 -->|accept| Out["ManualResult"]
+
+  Out -->|accepted| Inbox["ingest inbox manuals/"]
+  Out -->|not_found / provider_error| JSON["stdout JSON + exit code"]
+  Inbox --> JSON
+  Find -.->|traces| LS["LangSmith"]
+```
+
+![manual_finder flow](diagrams/manual-finder-flow.png)
+
+Editable diagram assets: [`diagrams/`](diagrams/) (`.mmd`, `.excalidraw`, `.svg`, `.png`).
+
+### Budgets (per run)
+
+| Limit | Value |
+| ----- | ----- |
+| Agent steps | 12 |
+| Searches | 8 (no repeat of normalised query) |
+| PDF downloads | 5 |
+| PDF size | 80 MB |
+| Fetch page body | ~8k chars markdown; 2 MB raw cap |
 
 ## Setup
 
 ```bash
 cd agents/manual_finder
-cp .env.example .env     # fill in OPENAI_API_KEY, SERPAPI_API_KEY, LANGSMITH_API_KEY, ...
+cp .env.example .env     # fill keys below
 uv sync
 ```
 
 Real environment variables override `.env`; CLI flags override both.
+
+| Variable | Purpose |
+| -------- | ------- |
+| `OPENAI_API_KEY` | Required for agent + judge (LiteLLM) |
+| `SERPAPI_API_KEY` | Required when `MANUAL_FINDER_SEARCH_PROVIDER=serpapi` |
+| `MANUAL_FINDER_AGENT_MODEL` | Agent model (default `gpt-5-mini`) |
+| `MANUAL_FINDER_JUDGE_MODEL` | Judge model (default `gpt-5-mini`) |
+| `MANUAL_FINDER_SEARCH_PROVIDER` | `serpapi` (default); `keenable` / `keenable+fetch` are phase 2 |
+| `MANUAL_FINDER_MANUALS_DIR` | Ingest inbox (default `<repo>/manuals`) |
+| `ICECAT_API_TOKEN`, `ICECAT_CONTENT_TOKEN` | Optional Icecat owner-manual shortcut |
+| `KEENABLE_API_KEY` | Phase 2 only |
+| `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` | Optional tracing |
 
 ## Single lookup
 
@@ -19,21 +99,26 @@ Real environment variables override `.env`; CLI flags override both.
 uv run python -m manual_finder BRAND MODEL
 ```
 
-The result is printed to stdout as JSON (outcome, kind, path, source_url, judge verdict,
-stats, trace_id, rejections: the last 10 judge rejection reasons, each clipped to 300
-chars, so a not_found says why candidates were refused). Stdout carries only that JSON; progress and library noise go to stderr.
+Stdout is **only** the result JSON. Progress and library noise go to stderr.
+
+Fields include: `outcome` (`accepted` / `not_found` / `provider_error`), `kind`,
+`path` (scratch download), `manual_path` (inbox PDF or null), `source_url`,
+`judge` (stage-2 verdict only), `stats`, `trace_id`, `rejections` (last 10 judge
+rejection reasons, each clipped to 300 chars), and on `not_found` a
+`manufacturer_support_url`.
 
 ### Ingest inbox
 
-Every candidate is downloaded into `downloads/<run>/` (scratch, unchanged). An accepted
-manual (including Icecat hits) is additionally copied into the ingest inbox, `manuals_dir`
-(default `<repo>/manuals`, set with `MANUAL_FINDER_MANUALS_DIR` or `--manuals-dir`), where
-the ingest pipeline picks it up. Rejected downloads and not_found runs write nothing there.
+Every candidate is downloaded into `downloads/<run>/` (scratch, unchanged). An
+accepted manual (including Icecat hits) is additionally published into the ingest
+inbox, `manuals_dir` (default `<repo>/manuals`, set with
+`MANUAL_FINDER_MANUALS_DIR` or `--manuals-dir`), where the ingest / import path
+picks it up. Rejected downloads and `not_found` runs write nothing there.
 
 - Name: `<BRAND>-<MODELS>_<KIND>.pdf`. `BRAND` is the ingest code (Frymaster `FM`,
   Hoshizaki `HOS`, Ice-O-Matic `ICE`, Merrychef `MCHF`, TurboChef `TBC`; matched
   case-insensitively); an unknown brand is uppercased with non-alphanumerics removed
-  (`True` -> `TRUE`). `MODELS` is the requested model uppercased, whitespace, `/` and `.`
+  (`True` → `TRUE`). `MODELS` is the requested model uppercased, whitespace, `/` and `.`
   turned into `-`, anything outside `A-Z0-9-` dropped, repeated `-` collapsed.
   `KIND` is `sm` (judge kind `service`) or `om` (`owner`). There is no `spm`: the judge does
   not yet tell parts content apart.
@@ -42,16 +127,14 @@ the ingest pipeline picks it up. Rejected downloads and not_found runs write not
   (`en`), `source_url` (`"icecat"` for Icecat), `found_at` (UTC, `Z`), then the finder's
   extras: `category` (or null), `kind_code` (`sm`/`om`), `model_match`, `confidence`,
   `trace_id`. Kind and match come from the accepted judge verdict, not the agent's claim.
-- Write order: sidecar via `.json.tmp` then rename, then the PDF via `.pdf.part` then
-  rename, so the watcher never sees a partial file.
+- Write order: sidecar via unique `.json.tmp` then rename; PDF via unique `.pdf.part`,
+  then `os.link` into place so concurrent runs cannot overwrite an existing name.
 - Never overwrites: if `<stem>.pdf` exists with the same sha256 nothing is rewritten
   (`manual_path` points at it); with different bytes neither file is written, the outcome
   stays accepted, `manual_path` is null and stderr says
   `inbox: <stem>.pdf exists with different content; kept new copy at <downloads path>`.
   Any other failure prints `inbox: write failed (<ExcClass>)` and the outcome is unchanged.
 - Result JSON: `path` is the downloads copy, `manual_path` the inbox PDF (or null).
-- The PDF is published with a hard link, so a name that already exists (even one created
-  by a concurrent run) is never overwritten; temp files are unique per run.
 - If the brand or model leaves nothing after sanitising, nothing is written and stderr says
   `inbox: cannot build file name for <brand> <model>`.
 - The eval harness writes accepted manuals to `<out-dir>/manuals-<stamp>`, never the live
@@ -60,7 +143,8 @@ the ingest pipeline picks it up. Rejected downloads and not_found runs write not
 
 Flags (all optional; they override the environment and `.env`):
 
-- `--category CATEGORY`: product category, passed to the agent.
+- `--category CATEGORY`: product category, passed to the agent (reserved in the query API;
+  not yet injected into search strings).
 - `--provider {serpapi,keenable,keenable+fetch}`: search provider. The Keenable providers
   are phase 2 and exit with `config error: keenable is phase 2`.
 - `--agent-model MODEL`, `--judge-model MODEL`: LiteLLM model names.
@@ -76,6 +160,13 @@ Exit codes:
 | 2 | usage error (argparse) |
 | 4 | not_found |
 | 5 | provider_error (search, model or agent failure) |
+
+## Tests
+
+```bash
+cd agents/manual_finder
+uv run pytest
+```
 
 ## Deviations from the spec
 
@@ -106,9 +197,12 @@ confirm"; edit it freely). Run the comparison:
 uv run python -m manual_finder.eval.run_eval --providers serpapi --repeats 2
 ```
 
+Useful flags: `--models PATH`, `--out-dir PATH`, `--manuals-dir PATH` (defaults to a
+stamp under the out dir, not the live inbox), `--summarize RESULTS_CSV`.
+
 Output goes to `eval/results/` (gitignored):
 
-- `results-<timestamp>.csv`: one row per model x provider x repeat.
+- `results-<timestamp>.csv`: one row per model × provider × repeat.
 - `summary-<timestamp>.md`: per provider, accept rate, service share, judge precision,
   median steps and searches, p50/p90 latency, median tokens per success.
 - One LangSmith project per provider: `manual-finder-eval-<provider>-<timestamp>`.

@@ -62,7 +62,7 @@ flowchart TB
 
 ### Components
 
-- **manual_finder** (`agents/manual_finder`) — offline CLI agent: SerpAPI/Icecat search, model-match judge, download. Accepted manuals land in the `manuals/` ingest inbox (not called from `/api/agent` today).
+- **manual_finder** (`agents/manual_finder`) — offline CLI agent: Icecat-first owner lookup, then SerpAPI search + two-stage judge + download. Accepted manuals land in the `manuals/` ingest inbox with a sidecar (not called from `/api/agent` today). See [`agents/README.md`](agents/README.md) and [`agents/manual_finder/README.md`](agents/manual_finder/README.md).
 - **import / upload** — `scripts/import-manuals.mjs` (batch or `--from-finder`) and `POST /api/docs` store the PDF (S3), insert `docs` + `doc_pages`, then run the hybrid index writer when enabled.
 - **indexDocument** (`src/lib/manual-index.ts`) — chunks pages, embeds with Voyage, stages `doc_indexes` / `doc_sections` / `doc_chunks`, publishes via `publish_doc_index`. Backfill reindexes existing docs.
 - **Knowledge store** — Postgres corpus: page text always; hybrid adds pgvector chunks + FTS. Retrieval is RLS-scoped to the signed-in caller (`search_doc_chunks` / legacy `search_doc_pages`).
@@ -70,7 +70,7 @@ flowchart TB
 - **TechnicianAgent** (`agents/technician`) — `knowledgeLookup` then `answerComposition` with citation/quote checks. Web path passes `--supplied-evidence` + `--no-memory` so the app owns persistence; local CLI can use BM25 over catalogued PDFs and optional SQLite repair memory.
 - **Bedrock fallback** — unmatched equipment, photo-only turns, Technician disabled/unreachable, or hard agent failures.
 
-See **Manual retrieval** below and `agents/technician/README.md` for rollout flags and the internal compose/verify workflow.
+See **Manual retrieval** below, [`agents/README.md`](agents/README.md) for the offline agent stack, and `agents/technician/README.md` for rollout flags and the internal compose/verify workflow.
 
 ## Getting Started
 

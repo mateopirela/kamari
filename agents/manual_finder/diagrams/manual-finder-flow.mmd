@@ -1,0 +1,26 @@
+graph TD
+  CLI["CLI brand + model"] --> Find["find_manual"]
+  Find --> Ice["Icecat owner lookup"]
+  Ice -->|PDF found| Judge
+  Ice -->|miss / reject| Agent["ToolCallingAgent"]
+
+  Agent --> Search["web_search SerpAPI"]
+  Agent --> Fetch["fetch_page"]
+  Agent --> DL["download_pdf"]
+  Search --> Agent
+  Fetch --> Agent
+  DL --> Cand["candidates in downloads/run"]
+  Cand --> Agent
+  Agent -->|final_answer candidate_id| Judge["Judge"]
+
+  Judge --> S1["Stage 1 code checks"]
+  S1 -->|fail| Reject["reject + hint"]
+  S1 -->|pass| S2["Stage 2 LLM verdict"]
+  S2 -->|fail / early owner-family| Reject
+  Reject --> Agent
+  S2 -->|accept| Out["ManualResult"]
+
+  Out -->|accepted| Inbox["ingest inbox manuals/"]
+  Out -->|not_found / provider_error| JSON["stdout JSON + exit code"]
+  Inbox --> JSON
+  Find -.->|traces| LS["LangSmith"]
