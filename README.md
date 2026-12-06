@@ -2,45 +2,75 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 ## System architecture
 
-Troubleshooting flow from a repair query through manual caching, knowledge ingestion, and the TechnicianAgent answer path.
+Kamari answers repair troubleshooting questions from manuals. Manuals are found and
+indexed offline (or via UI upload); the live chat path retrieves caller-scoped
+evidence once, then answers with TechnicianAgent or Bedrock.
 
 ```mermaid
-flowchart LR
-  Query["query<br/>model_number: ABC100<br/>question: how to troubleshoot …"]
-  Cached{"is manual<br/>cached?"}
-
-  Query --> Cached
-
-  Cached -->|no| ManualLookupAgent
-  ManualLookupAgent --> StoreDocs["store documents"]
-  StoreDocs --> IngestWorker["knowledgeIngestionWorker"]
-  IngestWorker --> KnowledgeStore[("knowledge store<br/>vectorDB")]
-
-  Cached -->|yes| TechnicianAgent
-
-  subgraph TechnicianAgent["TechnicianAgent"]
-    direction TB
-    KnowledgeLookup["knowledgeLookup"]
-    AnswerComposition["answerComposition<br/>• puts together steps<br/>• stores memory traces"]
-    KnowledgeLookup --> AnswerComposition
+flowchart TB
+  subgraph Offline["Offline / ops — find and index manuals"]
+    direction LR
+    Finder["manual_finder<br/>agents/manual_finder<br/>search · judge · download"]
+    Inbox[("manuals/ inbox<br/>PDF + sidecar JSON")]
+    Import["import-manuals.mjs<br/>or POST /api/docs upload"]
+    S3[("S3 PDF object")]
+    Pages["docs + doc_pages<br/>extracted page text"]
+    IndexWriter["indexDocument<br/>chunk · Voyage embed · publish"]
+    Finder -->|accepted PDF| Inbox
+    Inbox --> Import
+    UploadUI["Knowledge UI upload"] --> Import
+    Import --> S3
+    Import --> Pages
+    Pages --> IndexWriter
+    Backfill["backfill-manual-index.mjs"] --> IndexWriter
   end
 
-  KnowledgeLookup --> KnowledgeStore
-  KnowledgeStore --> AnswerComposition
+  Store[("Knowledge store<br/>Postgres: docs · pages<br/>doc_indexes · sections · chunks<br/>FTS + pgvector")]
+  IndexWriter --> Store
+  S3 -.-> Store
 
-  AnswerComposition --> Response["steps:<br/>1. …<br/>2. …<br/>3. …<br/><br/>referenced docs: url, page"]
+  subgraph Online["Online — POST /api/agent"]
+    direction TB
+    Query["Repair query<br/>device · issue · question<br/>notes · chat history · photos"]
+    Resolve["resolveEquipment<br/>technician catalog.json"]
+    Retrieve["retrieveManuals<br/>caller-scoped hybrid search<br/>FTS · vector · codes · rerank"]
+    TechOK{"catalog match<br/>+ Technician enabled<br/>+ text question?"}
+
+    Query --> Resolve --> Retrieve --> TechOK
+
+    subgraph Tech["TechnicianAgent — agents/technician"]
+      direction TB
+      Lookup["knowledgeLookup<br/>SuppliedKnowledge when hybrid<br/>else LocalPdfKnowledge BM25"]
+      Compose["answerComposition<br/>compose · quote · verify<br/>optional CLI memory only"]
+      Lookup --> Compose
+    end
+
+    Bedrock["Bedrock answer path<br/>excerpts + title search fallback"]
+    Reply["Response<br/>steps / plain text<br/>sources: doc id, url#page"]
+    Log["agent_turns + chat_messages"]
+
+    TechOK -->|yes| Lookup
+    Retrieve -->|bounded evidence bundle| Lookup
+    Store --> Retrieve
+    Compose --> Reply
+    TechOK -->|no / hard failure| Bedrock
+    Retrieve -->|excerpts| Bedrock
+    Bedrock --> Reply
+    Reply --> Log
+  end
 ```
 
 ### Components
 
-| Component | Role |
-| --- | --- |
-| **ManualLookupAgent** (`agents/manual_finder`) | Finds and fetches the equipment manual when it is not already cached. |
-| **store documents / knowledgeIngestionWorker** | Persists manual files and indexes them into the knowledge store. |
-| **knowledge store (vectorDB)** | Shared retrieval corpus used by lookup and composition. |
-| **TechnicianAgent** (`agents/technician`) | Grounded troubleshooting: `knowledgeLookup` retrieves evidence; `answerComposition` builds cited steps and optional memory traces. |
+- **manual_finder** (`agents/manual_finder`) — offline CLI agent: SerpAPI/Icecat search, model-match judge, download. Accepted manuals land in the `manuals/` ingest inbox (not called from `/api/agent` today).
+- **import / upload** — `scripts/import-manuals.mjs` (batch or `--from-finder`) and `POST /api/docs` store the PDF (S3), insert `docs` + `doc_pages`, then run the hybrid index writer when enabled.
+- **indexDocument** (`src/lib/manual-index.ts`) — chunks pages, embeds with Voyage, stages `doc_indexes` / `doc_sections` / `doc_chunks`, publishes via `publish_doc_index`. Backfill reindexes existing docs.
+- **Knowledge store** — Postgres corpus: page text always; hybrid adds pgvector chunks + FTS. Retrieval is RLS-scoped to the signed-in caller (`search_doc_chunks` / legacy `search_doc_pages`).
+- **retrieveManuals** (`src/lib/manual-retrieval.ts`) — shared once per turn for both answer paths when `HYBRID_RETRIEVAL_ENABLED=1`.
+- **TechnicianAgent** (`agents/technician`) — `knowledgeLookup` then `answerComposition` with citation/quote checks. Web path passes `--supplied-evidence` + `--no-memory` so the app owns persistence; local CLI can use BM25 over catalogued PDFs and optional SQLite repair memory.
+- **Bedrock fallback** — unmatched equipment, photo-only turns, Technician disabled/unreachable, or hard agent failures.
 
-On the web path, `POST /api/agent` prefers TechnicianAgent when the repair device matches a catalogued model; Bedrock remains the fallback for unmatched equipment, photo-only turns, or hard agent failures. See `agents/technician/README.md` for the detailed internal workflow.
+See **Manual retrieval** below and `agents/technician/README.md` for rollout flags and the internal compose/verify workflow.
 
 ## Getting Started
 
