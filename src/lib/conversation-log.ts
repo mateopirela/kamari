@@ -42,9 +42,12 @@ interface Manual {
 const manuals = MANUALS as Record<string, Omit<Manual, "file">>;
 const catalog = CATALOG as { filename: string; title: string }[];
 
+export type Rating = "helpful" | "not_helpful";
 export interface Turn {
   role: "user" | "agent";
   text: string;
+  /** The agent_turns rows behind an agent turn, which carry the technician's rating. */
+  turnIds: string[];
 }
 export interface Page {
   title: string;
@@ -111,12 +114,26 @@ export function cleanTurns(chat: Row[]): Turn[] {
     const text = String(m.text ?? "").trim();
     if (!text || (m.role === "agent" && STAND_IN.test(text))) continue;
     const last = turns.at(-1);
-    if (last && last.role === m.role) last.text += `\n\n${text}`;
-    else turns.push({ role: m.role, text });
+    if (last && last.role === m.role) {
+      last.text += `\n\n${text}`;
+      if (m.turn_id) last.turnIds.push(m.turn_id);
+    } else turns.push({ role: m.role, text, turnIds: m.turn_id ? [m.turn_id] : [] });
   }
   while (turns[0]?.role === "agent") turns.shift();
   while (turns.at(-1)?.role === "user") turns.pop();
   return turns;
+}
+
+/** Each agent_turns id's rating, from the rows that have one. */
+export const ratingsById = (agentTurns: Row[]) =>
+  new Map<string, number>(agentTurns.filter((t) => t.id && t.rating).map((t) => [t.id, t.rating]));
+
+/** A turn's rating: not_helpful when any reply in it was rated down, helpful when one was rated up. */
+export function ratingOf(turn: Turn, ratings: Map<string, number>): Rating | undefined {
+  if (turn.role !== "agent") return undefined;
+  const given = turn.turnIds.map((id) => ratings.get(id)).filter((r) => r === 1 || r === -1);
+  if (given.includes(-1)) return "not_helpful";
+  return given.includes(1) ? "helpful" : undefined;
 }
 
 /** The manual pages the agent was shown, read back out of the briefings logged in agent_turns. */
@@ -250,11 +267,18 @@ You are given the repair ticket, the technician's work notes, the conversation a
 - agent_sources: for each agent turn (by its turn number) that states something from the manual pages, the citations behind it, each written "<manual title> <section>, p. <page>". Leave out agent turns that state nothing from the manual. Cite only pages you were given.
 - expected_notes: the shop-log lines a technician would want from this conversation, in order: findings, measurements (with the numbers exactly as spoken), actions taken, parts (with part numbers exactly as written), and next steps. One fact per line, terse. minutes only where the technician said how long something took, else null. Take facts from what the technician reported or did, not from what the agent suggested but was never done.
 - knowledge: the manual facts the conversation relied on or that settled the diagnosis, each a self-contained statement true without the conversation, with the section heading it falls under and its page. For page, use the printed page number when a page carries a printed attribute or the number is visible in the page text (for example "2-11"); otherwise write "PDF p. N" with the page number given. Only facts that appear in the pages given. Include at least one if any page is relevant.
-- source_notes: where the agent said something the pages don't support or contradict, where the manual is ambiguous, or where the record had to infer something; empty string if none.`;
+- source_notes: where the agent said something the pages don't support or contradict, where the manual is ambiguous, or where the record had to infer something; empty string if none. Some agent turns carry the technician's rating; where one was rated not helpful, say what was wrong with it if the conversation or the pages show it.`;
 
 /** The user message for one repair. */
-export function buildPrompt(args: { repair: Row; notes: Row[]; turns: Turn[]; pages: Page[]; manual: Manual }) {
-  const { repair, notes, turns, pages, manual } = args;
+export function buildPrompt(args: {
+  repair: Row;
+  notes: Row[];
+  turns: Turn[];
+  pages: Page[];
+  manual: Manual;
+  ratings?: Map<string, number>;
+}) {
+  const { repair, notes, turns, pages, manual, ratings = new Map() } = args;
   let budget = MAX_MANUAL_CHARS;
   const pageText: string[] = [];
   for (const p of pages) {
@@ -278,9 +302,11 @@ export function buildPrompt(args: { repair: Row; notes: Row[]; turns: Turn[]; pa
     "</work_notes>",
     "",
     "<conversation>",
-    ...turns.map(
-      (t, i) => `<turn number="${i + 1}" role="${t.role === "user" ? "technician" : "agent"}">\n${t.text}\n</turn>`,
-    ),
+    ...turns.map((t, i) => {
+      const rating = ratingOf(t, ratings);
+      const rated = rating ? ` technician_rated="${rating === "helpful" ? "helpful" : "not helpful"}"` : "";
+      return `<turn number="${i + 1}" role="${t.role === "user" ? "technician" : "agent"}"${rated}>\n${t.text}\n</turn>`;
+    }),
     "</conversation>",
     "",
     "<manual_pages>",
@@ -290,8 +316,14 @@ export function buildPrompt(args: { repair: Row; notes: Row[]; turns: Turn[]; pa
 }
 
 /** The finished record, in the eval schema's field order. */
-export function assemble(args: { repair: Row; turns: Turn[]; manual: Manual; derived: Derived }) {
-  const { repair, turns, manual, derived } = args;
+export function assemble(args: {
+  repair: Row;
+  turns: Turn[];
+  manual: Manual;
+  derived: Derived;
+  ratings?: Map<string, number>;
+}) {
+  const { repair, turns, manual, derived, ratings = new Map() } = args;
   const sourcesByTurn = new Map(derived.agent_sources.map((s) => [s.turn, s.sources.filter(Boolean)]));
   const notes = derived.expected_notes.filter((n) => n.text.trim());
   const knowledge = derived.knowledge.filter((k) => k.fact.trim());
@@ -303,7 +335,14 @@ export function assemble(args: { repair: Row; turns: Turn[]; manual: Manual; der
     scenario: derived.scenario,
     conversation: turns.map((t, i) => {
       const sources = t.role === "agent" ? sourcesByTurn.get(i + 1) : undefined;
-      return { turn: i + 1, role: t.role, text: t.text, ...(sources?.length ? { sources } : {}) };
+      const rating = ratingOf(t, ratings);
+      return {
+        turn: i + 1,
+        role: t.role,
+        text: t.text,
+        ...(sources?.length ? { sources } : {}),
+        ...(rating ? { rating } : {}),
+      };
     }),
     expected_notes: notes.map((n) => ({
       kind: n.kind,
@@ -345,9 +384,9 @@ export async function derive(prompt: string): Promise<Derived> {
 /** One repair's chat, notes and logged agent turns. */
 export async function loadRepairData(db: Db, repair: Row): Promise<RepairData> {
   const [chat, notes, turns] = await Promise.all([
-    db.from("chat_messages").select("role, text, created_at").eq("repair_id", repair.id).order("created_at"),
+    db.from("chat_messages").select("role, text, turn_id, created_at").eq("repair_id", repair.id).order("created_at"),
     db.from("events").select("text, minutes, at").eq("repair_id", repair.id).eq("type", "note").order("at"),
-    db.from("agent_turns").select("sources, messages, created_at").eq("repair_id", repair.id).order("created_at"),
+    db.from("agent_turns").select("id, rating, sources, messages, created_at").eq("repair_id", repair.id).order("created_at"),
   ]);
   for (const r of [chat, notes, turns]) if (r.error) throw new Error(r.error.message);
   return { repair, chat: chat.data as Row[], notes: notes.data as Row[], turns: turns.data as Row[] };
@@ -378,16 +417,32 @@ export async function convert(
   if (!manual) return { skipped: `"${repair.device}" has no manual in manuals/index.json` };
   const shown = pagesShown(agentTurns);
   const pages = [...shown, ...(await readPages(pagesCited(agentTurns, shown)))];
-  const prompt = buildPrompt({ repair, notes, turns, pages, manual });
+  const ratings = ratingsById(agentTurns);
+  const prompt = buildPrompt({ repair, notes, turns, pages, manual, ratings });
   if (dryRun) return { prompt };
-  const record = assemble({ repair, turns, manual, derived: await ask(prompt) });
+  const record = assemble({ repair, turns, manual, derived: await ask(prompt), ratings });
   // The schema needs at least one manual fact; without one it isn't a usable record.
   if (record.knowledge.length === 0) return { skipped: "no manual facts came up in the conversation" };
   return { record, manual, chatCount: chat.length };
 }
 
+/** The record's conversation with each agent turn's rating set from the current ratings. */
+export function withRatings(record: LogRecord, turns: Turn[], ratings: Map<string, number>): LogRecord {
+  return {
+    ...record,
+    conversation: record.conversation.map((entry, i) => {
+      const { rating: _old, ...rest } = entry as typeof entry & { rating?: Rating };
+      void _old;
+      const rating = turns[i] ? ratingOf(turns[i], ratings) : undefined;
+      return rating ? { ...rest, rating } : rest;
+    }),
+  };
+}
+
 /**
- * Logs one repair unless its newest log was made from the same conversation.
+ * Logs one repair unless its newest log was made from the same conversation
+ * with the same ratings. When only the ratings changed, the newest record is
+ * copied with the new ratings, without asking the model again.
  * Returns the new row's id, or why nothing was written.
  */
 export async function logRepair(
@@ -399,13 +454,33 @@ export async function logRepair(
   if (!force) {
     const last = await db
       .from("conversation_logs")
-      .select("chat_count")
+      .select("log_id, machine, manual, model, chat_count, record")
       .eq("repair_id", repair.id)
       .order("created_at", { ascending: false })
       .limit(1);
     if (last.error) throw new Error(last.error.message);
-    if (((last.data as Row[]) ?? [])[0]?.chat_count === data.chat.length)
-      return { skipped: "already logged, and the conversation hasn't changed" };
+    const prev = ((last.data as Row[]) ?? [])[0];
+    if (prev?.chat_count === data.chat.length) {
+      const record = withRatings(prev.record as LogRecord, cleanTurns(data.chat), ratingsById(data.turns));
+      if (JSON.stringify(record) === JSON.stringify(prev.record))
+        return { skipped: "already logged, and the conversation and ratings haven't changed" };
+      const saved = await db
+        .from("conversation_logs")
+        .insert({
+          repair_id: repair.id,
+          log_id: prev.log_id,
+          schema_version: record.schema_version,
+          machine: prev.machine,
+          manual: prev.manual,
+          model: prev.model,
+          chat_count: prev.chat_count,
+          record,
+        })
+        .select("id")
+        .single();
+      if (saved.error) throw new Error(saved.error.message);
+      return { id: (saved.data as Row).id, logId: prev.log_id };
+    }
   }
   const result = await convert(data, { ask, readPages: (cited) => readCitedPages(db, cited) });
   if ("skipped" in result) return result;

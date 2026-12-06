@@ -17,6 +17,7 @@ class ManualResult:
     agent_model: str
     judge_model: str
     path: str | None = None
+    manual_path: str | None = None
     source_url: str | None = None
     judge: dict | None = None
     manufacturer_support_url: str | None = None

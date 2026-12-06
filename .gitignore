@@ -61,3 +61,4 @@ scripts/owner-manual*.pdf
 scripts/*_outcomes.jsonl
 scripts/icecat_lookup_outcomes.jsonl
 *.log
+agents/manual_ingest/work/

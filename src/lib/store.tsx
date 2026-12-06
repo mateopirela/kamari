@@ -499,8 +499,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
      * eval format (conversation_logs). Fire and forget: the log is a by-product
      * and must never hold up or undo marking the repair done.
      */
-    const logIfFinished = (id: string, before: Repair, patch: Partial<Repair>) => {
-      if (patch.status !== "done" || before.status === "done") return;
+    const requestLog = (id: string) =>
       void (async () => {
         try {
           await fetch("/api/conversation-log", {
@@ -512,6 +511,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           console.warn("Conversation log was not requested", e);
         }
       })();
+    const logIfFinished = (id: string, before: Repair, patch: Partial<Repair>) => {
+      if (patch.status === "done" && before.status !== "done") requestLog(id);
     };
 
     return {
@@ -728,6 +729,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ) as Row[];
           // Row level security lets only the person who asked rate a reply.
           if (rows.length === 0) throw new SaveError("You can only rate replies to your own questions.");
+          // A finished repair's conversation is already logged: bring its ratings up to date.
+          const repairId = Object.entries(latest.current.raw.chats).find(([, list]) =>
+            list.some((m) => m.turnId === turnId),
+          )?.[0];
+          if (repairId && find(repairId)?.status === "done") requestLog(repairId);
         });
       },
 

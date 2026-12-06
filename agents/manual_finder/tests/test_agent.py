@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from smolagents import Model
@@ -20,7 +21,7 @@ def settings(**kw):
         agent_model="agent-m", judge_model="judge-m", search_provider="serpapi",
         openai_api_key=None, serpapi_api_key="k", keenable_api_key=None,
         icecat_api_token=None, icecat_content_token=None, langsmith_api_key=None,
-        langsmith_project="p", langsmith_endpoint="e",
+        langsmith_project="p", langsmith_endpoint="e", manuals_dir=Path("/nonexistent/manuals"),
     )
     d.update(kw)
     return Settings(**d)
@@ -110,11 +111,11 @@ def env(tmp_path, make_pdf, monkeypatch):
     return tmp_path, pdf
 
 
-def run(env, agent_model, judge_model, **kw):
+def run(env, agent_model, judge_model, brand="True", model="T-49", **kw):
     tmp, _ = env
     factory = lambda model_id, **k: agent_model if model_id == "agent-m" else judge_model  # noqa: E731
-    return find_manual("True", "T-49", None, settings(), model_factory=factory,
-                       downloads_root=tmp / "dl", **kw)
+    return find_manual(brand, model, None, settings(manuals_dir=tmp / "manuals"),
+                       model_factory=factory, downloads_root=tmp / "dl", **kw)
 
 
 def final(cid="c1", kind="service"):
@@ -319,88 +320,237 @@ def test_rejections_clipped_and_capped():
     assert summarize_rejections([]) == []
 
 
-# --- manual.json sidecar ---
+# --- ingest inbox (manuals_dir) ---
 
-SIDECAR_KEYS = ["brand", "model", "category", "kind", "model_match", "confidence",
-                "source_url", "found_at", "trace_id"]
-
-
-def _sidecar(r):
-    from pathlib import Path
-
-    p = Path(r.path).parent / "manual.json"
-    assert p.exists()
-    return json.loads(p.read_text(encoding="utf-8")), p
+INBOX_KEYS = ["brand", "manual_key", "models", "doc_kind", "language", "source_url", "found_at",
+              "category", "kind_code", "model_match", "confidence", "trace_id"]
 
 
-def test_sidecar_written_next_to_accepted_pdf(env):
+def _script(kind="service"):
+    return ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL),
+                          final(kind=kind)])
+
+
+def _files(env):
+    tmp, _ = env
+    d = tmp / "manuals"
+    return sorted(x.name for x in d.iterdir()) if d.exists() else []
+
+
+def test_accepted_service_written_to_inbox(env):
     import re
 
-    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
-    r = run(env, am, JudgeModel(verdict(confidence=0.85)))
-    data, p = _sidecar(r)
-    assert list(data) == SIDECAR_KEYS
-    assert data["brand"] == "True" and data["model"] == "T-49" and data["category"] is None
-    assert data["kind"] == "service" and data["model_match"] == "exact"
-    assert data["confidence"] == 0.85 and data["source_url"] == r.source_url == PDF_URL
-    assert data["trace_id"] == r.trace_id
+    r = run(env, _script(), JudgeModel(verdict(confidence=0.85)))
+    tmp, _ = env
+    d = tmp / "manuals"
+    assert _files(env) == ["TRUE-T-49_sm.json", "TRUE-T-49_sm.pdf"]
+    assert (d / "TRUE-T-49_sm.pdf").read_bytes() == Path(r.path).read_bytes()
+    assert r.manual_path == str(d / "TRUE-T-49_sm.pdf")
+    assert r.path.endswith("manual.pdf") and Path(r.path).exists()
+    p = d / "TRUE-T-49_sm.json"
+    data = json.loads(p.read_text(encoding="utf-8"))
+    assert list(data) == INBOX_KEYS
+    assert data["brand"] == "True" and data["manual_key"] == "TRUE-T-49"
+    assert data["models"] == ["T-49"] and data["doc_kind"] == "service"
+    assert data["language"] == "en" and data["kind_code"] == "sm" and data["category"] is None
+    assert data["source_url"] == PDF_URL and data["model_match"] == "exact"
+    assert data["confidence"] == 0.85 and data["trace_id"] == r.trace_id
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["found_at"])
     text = p.read_text(encoding="utf-8")
     assert text.endswith("}\n") and text.startswith('{\n  "brand"')
-    assert [x.name for x in p.parent.iterdir() if x.name.endswith(".tmp")] == []
+    assert not (Path(r.path).parent / "manual.json").exists()
 
 
-def test_sidecar_fallback_owner(env):
-    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL),
-                        final(kind="owner")])
-    r = run(env, am, JudgeModel(verdict(kind="owner")))
-    assert _sidecar(r)[0]["kind"] == "owner"
-
-
-def test_sidecar_family_service_fallback(env, make_pdf, monkeypatch):
-    fam = make_pdf(["T-Series service manual (All Models). " + LONG, LONG, LONG, LONG, LONG],
-                   name="fam.pdf")
-    data = fam.read_bytes()
-    monkeypatch.setattr("manual_finder.tools.request_with_retries", lambda *a, **k: FakeResp(data))
-    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
-    r = run(env, am, JudgeModel(verdict(kind="service", model_match="family")))
-    d = _sidecar(r)[0]
-    assert d["model_match"] == "family" and d["kind"] == "service"
-
-
-def test_sidecar_not_written_when_not_found(env):
-    am = ScriptedModel([call("web_search", query="q1"), final("nope")])
-    r = run(env, am, JudgeModel(verdict()))
-    assert r.outcome == "not_found"
+def test_owner_fallback_uses_om(env):
+    r = run(env, _script("owner"), JudgeModel(verdict(kind="owner")))
+    assert _files(env) == ["TRUE-T-49_om.json", "TRUE-T-49_om.pdf"]
     tmp, _ = env
-    assert list((tmp / "dl").rglob("manual.json")) == []
+    d = json.loads((tmp / "manuals" / "TRUE-T-49_om.json").read_text(encoding="utf-8"))
+    assert d["doc_kind"] == "owner" and d["kind_code"] == "om" and d["manual_key"] == "TRUE-T-49"
+    assert r.manual_path.endswith("TRUE-T-49_om.pdf")
 
 
-def test_sidecar_icecat_source(env, monkeypatch):
+def test_kind_comes_from_verdict_not_claimed_kind(env):
+    run(env, _script("owner"), JudgeModel(verdict(kind="service")))
+    assert _files(env) == ["TRUE-T-49_sm.json", "TRUE-T-49_sm.pdf"]
+
+
+def test_icecat_source_url_in_inbox(env, monkeypatch):
     _, pdf = env
     monkeypatch.setattr(agent_mod, "try_icecat", lambda *a, **k: pdf)
     r = run(env, ScriptedModel([]), JudgeModel(verdict(kind="service")))
-    assert _sidecar(r)[0]["source_url"] == "icecat"
+    tmp, _ = env
+    d = json.loads((tmp / "manuals" / "TRUE-T-49_sm.json").read_text(encoding="utf-8"))
+    assert d["source_url"] == "icecat" and r.manual_path
 
 
-def test_sidecar_write_failure_keeps_outcome(env, monkeypatch, capsys):
+@pytest.mark.parametrize("brand,model,stem", [
+    ("Frymaster", "2424E", "FM-2424E_sm"),
+    ("frymaster", "2424E", "FM-2424E_sm"),
+    ("Hoshizaki", "CF1B-FGY", "HOS-CF1B-FGY_sm"),
+    ("Ice-O-Matic", "ICE0250", "ICE-ICE0250_sm"),
+    ("Ice O Matic", "ICE0250", "ICE-ICE0250_sm"),
+    ("IceOMatic", "ICE0250", "ICE-ICE0250_sm"),
+    ("Merrychef", "eikon e2s", "MCHF-EIKON-E2S_sm"),
+    ("TurboChef", "NGC", "TBC-NGC_sm"),
+    ("Unknown Co.", "T-49", "UNKNOWNCO-T-49_sm"),
+    ("True", "iCombi Pro 6-1/1", "TRUE-ICOMBI-PRO-6-1-1_sm"),
+    ("True", " --a//b..c_d-- ", "TRUE-A-B-CD_sm"),
+])
+def test_inbox_naming(env, make_pdf, monkeypatch, brand, model, stem):
+    pdf = make_pdf([LONG, f"Model {model.strip()} here. " + LONG, LONG, LONG, LONG], name="m.pdf")
+    data = pdf.read_bytes()
+    monkeypatch.setattr("manual_finder.tools.request_with_retries", lambda *a, **k: FakeResp(data))
+    run(env, ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL),
+                            final()]), JudgeModel(verdict()), brand=brand, model=model)
+    assert _files(env) == [stem + ".json", stem + ".pdf"]
+    tmp, _ = env
+    d = json.loads((tmp / "manuals" / (stem + ".json")).read_text(encoding="utf-8"))
+    assert d["brand"] == brand and d["models"] == [model]
+    assert d["manual_key"] == stem[:-3]
+
+
+def test_existing_identical_pdf_untouched(env):
+    import os
+
+    tmp, _ = env
+    r1 = run(env, _script(), JudgeModel(verdict()))
+    pdf = tmp / "manuals" / "TRUE-T-49_sm.pdf"
+    js = tmp / "manuals" / "TRUE-T-49_sm.json"
+    os.utime(pdf, (1000, 1000))
+    os.utime(js, (1000, 1000))
+    js_before = js.read_text(encoding="utf-8")
+    r2 = run(env, _script(), JudgeModel(verdict()))
+    assert pdf.stat().st_mtime == 1000 and js.stat().st_mtime == 1000
+    assert js.read_text(encoding="utf-8") == js_before
+    assert r2.outcome == "accepted" and r2.manual_path == str(pdf) == r1.manual_path
+    assert _files(env) == ["TRUE-T-49_sm.json", "TRUE-T-49_sm.pdf"]
+
+
+def test_existing_different_pdf_kept_and_warned(env, capsys):
+    tmp, _ = env
+    d = tmp / "manuals"
+    d.mkdir()
+    (d / "TRUE-T-49_sm.pdf").write_bytes(b"old bytes")
+    r = run(env, _script(), JudgeModel(verdict()))
+    assert (d / "TRUE-T-49_sm.pdf").read_bytes() == b"old bytes"
+    assert _files(env) == ["TRUE-T-49_sm.pdf"]
+    assert r.outcome == "accepted" and r.manual_path is None and r.kind == "service"
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("inbox:")]
+    assert err == [f"inbox: TRUE-T-49_sm.pdf exists with different content; "
+                   f"kept new copy at {r.path}"]
+    assert Path(r.path).exists()
+
+
+def test_not_found_writes_nothing(env):
+    r = run(env, ScriptedModel([call("web_search", query="q1"), final("nope")]),
+            JudgeModel(verdict()))
+    assert r.outcome == "not_found" and r.manual_path is None
+    assert _files(env) == []
+
+
+def test_write_failure_keeps_outcome(env, monkeypatch, capsys):
     import os
 
     def boom(*a, **k):
         raise PermissionError("nope")
 
     monkeypatch.setattr(os, "replace", boom)
-    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL), final()])
-    r = run(env, am, JudgeModel(verdict()))
-    assert r.outcome == "accepted" and r.kind == "service"
-    assert "sidecar: write failed (PermissionError)" in capsys.readouterr().err
-    from pathlib import Path
-
-    assert list(Path(r.path).parent.glob("*.tmp")) == []
+    r = run(env, _script(), JudgeModel(verdict()))
+    assert r.outcome == "accepted" and r.kind == "service" and r.manual_path is None
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("inbox:")]
+    assert err == ["inbox: write failed (PermissionError)"]
+    assert _files(env) == []
 
 
-def test_sidecar_kind_comes_from_verdict_not_claimed_kind(env):
-    am = ScriptedModel([call("web_search", query="q1"), call("download_pdf", url=PDF_URL),
-                        final(kind="owner")])
-    r = run(env, am, JudgeModel(verdict(kind="service", model_match="exact")))
-    assert _sidecar(r)[0]["kind"] == "service"
+def test_pdf_write_failure_cleans_part_file(env, monkeypatch, capsys):
+    import os
+
+    def flaky(src, dst, *a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(os, "link", flaky)
+    r = run(env, _script(), JudgeModel(verdict()))
+    assert r.outcome == "accepted"
+    assert _files(env) == []
+    assert "inbox: write failed (OSError)" in capsys.readouterr().err
+
+
+def test_sidecar_written_before_pdf(env, monkeypatch):
+    import os
+
+    order = []
+    real_r, real_l = os.replace, os.link
+    monkeypatch.setattr(os, "replace", lambda s, d: (order.append(Path(d).suffix), real_r(s, d))[1])
+    monkeypatch.setattr(os, "link", lambda s, d: (order.append(Path(d).suffix), real_l(s, d))[1])
+    run(env, _script(), JudgeModel(verdict()))
+    assert order == [".json", ".pdf"]
+
+
+def test_default_manuals_dir_is_repo_manuals():
+    from manual_finder.config import load_settings
+
+    s = load_settings(env_file=Path("/nonexistent.env"))
+    expected = Path(agent_mod.__file__).resolve().parents[4] / "manuals"
+    assert s.manuals_dir == expected and expected.name == "manuals"
+    assert expected.parent / "agents" / "manual_finder" == Path(agent_mod.__file__).resolve().parents[2]
+
+
+def test_race_other_writer_creates_different_pdf(env, monkeypatch, capsys):
+    import os
+
+    tmp, _ = env
+    d = tmp / "manuals"
+    real = os.link
+
+    def racing(src, dst, *a, **k):
+        Path(dst).write_bytes(b"other writer")
+        return real(src, dst, *a, **k)  # raises FileExistsError
+
+    monkeypatch.setattr(os, "link", racing)
+    r = run(env, _script(), JudgeModel(verdict()))
+    assert (d / "TRUE-T-49_sm.pdf").read_bytes() == b"other writer"
+    assert r.outcome == "accepted" and r.manual_path is None
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("inbox:")]
+    assert err == [f"inbox: TRUE-T-49_sm.pdf exists with different content; "
+                   f"kept new copy at {r.path}"]
+    assert _files(env) == ["TRUE-T-49_sm.pdf"]  # our sidecar rolled back, no temp files
+
+
+def test_race_other_writer_creates_identical_pdf(env, monkeypatch):
+    import os
+
+    tmp, _ = env
+    real = os.link
+
+    def racing(src, dst, *a, **k):
+        Path(dst).write_bytes(Path(src).read_bytes())
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "link", racing)
+    r = run(env, _script(), JudgeModel(verdict()))
+    assert r.manual_path == str(tmp / "manuals" / "TRUE-T-49_sm.pdf")
+    assert not [n for n in _files(env) if n.startswith(".") or n.endswith((".part", ".tmp"))]
+
+
+def test_existing_sidecar_without_pdf_is_replaced(env):
+    tmp, _ = env
+    d = tmp / "manuals"
+    d.mkdir()
+    (d / "TRUE-T-49_sm.json").write_text("stale")
+    run(env, _script(), JudgeModel(verdict()))
+    assert json.loads((d / "TRUE-T-49_sm.json").read_text())["manual_key"] == "TRUE-T-49"
+
+
+@pytest.mark.parametrize("brand,model", [("True", "///"), ("!!!", "T-49")])
+def test_unbuildable_name_refused(tmp_path, capsys, brand, model):
+    from manual_finder.result import ManualResult
+
+    src = tmp_path / "m.pdf"
+    src.write_bytes(b"%PDF-")
+    r = ManualResult(outcome="accepted", kind="service", brand=brand, model=model, provider="p",
+                     agent_model="a", judge_model="j", path=str(src), judge={"kind": "service"})
+    agent_mod._save_to_inbox(r, None, tmp_path / "manuals")
+    assert r.outcome == "accepted" and r.manual_path is None
+    assert f"inbox: cannot build file name for {brand} {model}" in capsys.readouterr().err
+    assert not (tmp_path / "manuals").exists()

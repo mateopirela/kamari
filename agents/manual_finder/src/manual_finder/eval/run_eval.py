@@ -65,6 +65,7 @@ def run_eval(
     settings=None,
     find: Callable = find_manual,
     setup: Callable = setup_tracing,
+    manuals_dir: Path | None = None,
 ) -> Path:
     out_dir = Path(out_dir) if out_dir is not None else DEFAULT_OUT
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -72,6 +73,11 @@ def run_eval(
     models = load_models(Path(models_path))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     csv_path = out_dir / f"results-{stamp}.csv"
+    # Unverified eval downloads must not reach the live ingest inbox unless asked.
+    settings = replace(
+        settings,
+        manuals_dir=Path(manuals_dir) if manuals_dir is not None else out_dir / f"manuals-{stamp}",
+    )
     # Rows are flushed one by one so an interrupted run keeps what it has.
     try:
         with csv_path.open("w", newline="") as f:
@@ -172,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--models", type=Path, default=DEFAULT_MODELS)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--manuals-dir", type=Path, default=None,
+                    help="opt in to writing accepted manuals here (e.g. the real inbox); "
+                         "default: <out-dir>/manuals-<stamp>")
     ap.add_argument("--summarize", type=Path, metavar="RESULTS_CSV",
                     help="rebuild the summary from an existing (verified) results CSV")
     args = ap.parse_args(argv)
@@ -179,7 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         print(summarize(args.summarize))
         return 0
     providers = [p.strip() for p in args.providers.split(",") if p.strip()]
-    print(run_eval(args.models, providers, args.repeats, args.out_dir))
+    print(run_eval(args.models, providers, args.repeats, args.out_dir,
+                   manuals_dir=args.manuals_dir))
     return 0
 
 

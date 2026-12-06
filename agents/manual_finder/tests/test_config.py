@@ -29,3 +29,10 @@ def test_unknown_provider_rejected(tmp_path):
 def test_repr_masks_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("SERPAPI_API_KEY", "sk-secret")
     assert "sk-secret" not in repr(load_settings(env_file=tmp_path / "x.env"))
+
+
+def test_manuals_dir_env_and_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("MANUAL_FINDER_MANUALS_DIR", str(tmp_path / "a"))
+    assert load_settings(env_file=tmp_path / "x.env").manuals_dir == tmp_path / "a"
+    s = load_settings(env_file=tmp_path / "x.env", manuals_dir=str(tmp_path / "b"))
+    assert s.manuals_dir == tmp_path / "b"
