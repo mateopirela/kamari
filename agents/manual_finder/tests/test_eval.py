@@ -123,3 +123,31 @@ def test_default_settings_use_package_env_file(tmp_path, monkeypatch):
                  find=fake_find, setup=lambda *a, **k: None)
     assert seen == [config.DEFAULT_ENV_FILE]
     assert config.DEFAULT_ENV_FILE.name == ".env" and config.DEFAULT_ENV_FILE.parent.name == "manual_finder"
+
+
+def test_eval_default_manuals_dir_is_under_out_dir(tmp_path):
+    from manual_finder.config import DEFAULT_MANUALS_DIR
+
+    seen = []
+
+    def spy(brand, model, category, settings, **kw):
+        seen.append(settings.manuals_dir)
+        return fake_find(brand, model, category, settings)
+
+    run_eval(_write_models(tmp_path), ["serpapi"], repeats=1, out_dir=tmp_path / "res",
+             settings=_settings(), find=spy, setup=lambda *a, **k: None)
+    assert seen and all(d.parent == tmp_path / "res" and d.name.startswith("manuals-") for d in seen)
+    assert all(d != DEFAULT_MANUALS_DIR for d in seen)
+
+
+def test_eval_manuals_dir_opt_in(tmp_path):
+    seen = []
+
+    def spy(brand, model, category, settings, **kw):
+        seen.append(settings.manuals_dir)
+        return fake_find(brand, model, category, settings)
+
+    run_eval(_write_models(tmp_path), ["serpapi"], repeats=1, out_dir=tmp_path / "res",
+             settings=_settings(), find=spy, setup=lambda *a, **k: None,
+             manuals_dir=tmp_path / "real")
+    assert set(seen) == {tmp_path / "real"}

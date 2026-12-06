@@ -2,6 +2,7 @@
 
 import {
   Camera,
+  CircleCheck,
   ExternalLink,
   ImagePlus,
   Square,
@@ -40,6 +41,8 @@ interface Clarify {
   draftId: string;
   question: string;
   options: { label: string; definition?: string }[];
+  /** How many times Percia has asked for this goal (1 = the first question). */
+  round?: number;
 }
 
 interface Detection {
@@ -51,9 +54,11 @@ interface Detection {
 }
 
 interface WatchState {
+  /** An uploaded video has played to its end. */
+  fileDone?: boolean;
   status: string;
   pausedReason: string | null;
-  judging: { state: string | null; text: string | null };
+  judging: { state: string | null; text: string | null; frames?: number | null };
   events: Detection[];
 }
 
@@ -82,7 +87,7 @@ async function authHeader(): Promise<Record<string, string>> {
 async function api<T>(
   path: string,
   init?: { method?: string; body?: unknown },
-): Promise<{ ok: boolean; status: number; data: T; message: string }> {
+): Promise<{ ok: boolean; status: number; data: T; message: string; code: string }> {
   try {
     const res = await fetch(`/api/percia${path}`, {
       method: init?.method ?? "GET",
@@ -98,11 +103,37 @@ async function api<T>(
       status: res.status,
       data: data as T,
       message: data?.error?.message ?? "",
+      code: data?.error?.code ?? "",
     };
   } catch {
-    return { ok: false, status: 0, data: {} as T, message: "Network error." };
+    return { ok: false, status: 0, data: {} as T, message: "Network error.", code: "" };
   }
 }
+
+/**
+ * Percia read the goal (or the answers to its questions) and found nothing it
+ * can watch for. Asking again would only repeat the question.
+ */
+const NOT_WATCHABLE = [
+  "draft_not_ready",
+  "draft_refused",
+  "draft_closed",
+  "draft_too_long",
+  "draft_unreadable",
+  "goal_not_allowed",
+  "unsupported_not_acknowledged",
+];
+const VIDEO_GONE_TEXT =
+  "That video is no longer on Percia: it is removed once a check on it has been stopped. Upload it again to check it.";
+const NOT_WATCHABLE_TEXT =
+  "Percia can't look for that. It can't describe or explain a video: it reports when it sees one thing you name, such as “a person removes the thermostat cover”. Pick a suggestion or word it that way.";
+
+/** One-tap goals: each is a single thing a camera can see on a repair. */
+const GOAL_IDEAS = [
+  "A person is using a tool on the equipment",
+  "Wires or a connector are disconnected or hanging loose",
+  "Burn marks, scorching or melted plastic are visible",
+];
 
 const PAUSED: Record<string, string> = {
   no_video: "Paused: the camera sent no video for an hour.",
@@ -407,6 +438,11 @@ export function LiveCamera({
   const [saved, setSaved] = useState<string[]>([]);
   const [expired, setExpired] = useState(false);
   const [uploading, setUploading] = useState(false);
+  /** A video being sent from this app's own file picker. */
+  const [sending, setSending] = useState<{ name: string; sent: number; total: number } | null>(
+    null,
+  );
+  const videoInput = useRef<HTMLInputElement>(null);
 
   const save = useCallback(
     (next: Session | null) => {
@@ -469,15 +505,27 @@ export function LiveCamera({
   useEffect(() => {
     if (!awaitingUpload) return;
     let cancelled = false;
+    let misses = 0;
     const check = async () => {
       const r = await api<{
         file: { id: string; name: string; status: string; error: string | null } | null;
       }>(`/uploads?after=${encodeURIComponent(awaitingUpload)}`);
       const current = latest.current;
-      if (cancelled || !r.ok || !r.data.file || !current?.upload) return;
+      if (cancelled) return;
+      if (!r.ok) {
+        // One miss is noise; several in a row means the tab is stuck.
+        if (++misses >= 3)
+          setError(
+            `Can't check on the upload${r.message ? `: ${r.message}` : "."} If you already uploaded the video, reload the page.`,
+          );
+        return;
+      }
+      misses = 0;
+      if (!r.data.file || !current?.upload) return;
       const file = r.data.file;
       if (file.status === "ready") {
         setUploading(false);
+        setError("");
         save({ ...current, upload: { ...current.upload, id: file.id, name: file.name } });
       } else if (file.status === "failed") {
         setUploading(false);
@@ -491,6 +539,21 @@ export function LiveCamera({
       clearInterval(timer);
     };
   }, [awaitingUpload, save]);
+
+  // A remembered video may have been removed since (from another tab or device).
+  const readyUploadId = session?.upload?.id && !watchId ? session.upload.id : null;
+  useEffect(() => {
+    if (!readyUploadId) return;
+    let cancelled = false;
+    api<{ exists: boolean }>(`/uploads/${readyUploadId}`).then((r) => {
+      if (cancelled || !r.ok || r.data.exists) return;
+      save(null);
+      setError(VIDEO_GONE_TEXT);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [readyUploadId, save]);
 
   // What has the watch spotted?
   useEffect(() => {
@@ -562,6 +625,83 @@ export function LiveCamera({
     save({ cameraId: r.data.id, pushToken: r.data.token, seen: [] });
   };
 
+  /**
+   * Upload a video picked here. Each part Percia wants is sent to this app's
+   * server in small pieces, then passed on. Where the server has nowhere to
+   * hold the pieces, Percia's own uploader is used instead.
+   */
+  const uploadVideo = async (file: File) => {
+    setError("");
+    const begun = await api<{ id: string; partSize: number; parts: number; pieceSize: number }>(
+      "/uploads/start",
+      { method: "POST", body: { name: file.name, size: file.size } },
+    );
+    if (!begun.ok) {
+      if (begun.code === "no_storage") return startUpload();
+      return setError(
+        begun.code === "not_configured"
+          ? "Percia isn't set up on this server yet: PERCIA_API_KEY is missing."
+          : begun.message || "The upload couldn't be started.",
+      );
+    }
+    const { id, partSize, parts, pieceSize } = begun.data;
+    const fail = (message: string) => {
+      setSending(null);
+      setError(message);
+      // Best effort: don't leave a half-sent file on Percia.
+      void api(`/uploads/${id}`, { method: "DELETE" });
+    };
+
+    let sent = 0;
+    setSending({ name: file.name, sent, total: file.size });
+    const etags: { partNumber: number; etag: string }[] = [];
+    for (let part = 1; part <= parts; part++) {
+      const whole = file.slice((part - 1) * partSize, part * partSize);
+      const pieces = Math.ceil(whole.size / pieceSize);
+      for (let piece = 1; piece <= pieces; piece++) {
+        const body = whole.slice((piece - 1) * pieceSize, piece * pieceSize);
+        let stored = false;
+        // One retry: a dropped connection on a phone is common.
+        for (let attempt = 0; attempt < 2 && !stored; attempt++) {
+          const res = await fetch(
+            `/api/percia/uploads/${id}/pieces?part=${part}&piece=${piece}`,
+            {
+              method: "PUT",
+              headers: { ...(await authHeader()), "content-type": "application/octet-stream" },
+              body,
+            },
+          ).catch(() => null);
+          stored = Boolean(res?.ok);
+        }
+        if (!stored) return fail("The upload was interrupted. Check your connection and try again.");
+        sent += body.size;
+        setSending({ name: file.name, sent, total: file.size });
+      }
+      const relayed = await api<{ partNumber: number; etag: string }>(`/uploads/${id}/relay`, {
+        method: "POST",
+        body: { part },
+      });
+      if (!relayed.ok) return fail(relayed.message || "The video couldn't be passed on to Percia.");
+      etags.push({ partNumber: part, etag: relayed.data.etag });
+    }
+
+    const done = await api<{ id: string; name: string }>(`/uploads/${id}/complete`, {
+      method: "POST",
+      body: { parts: etags },
+    });
+    if (!done.ok) return fail(done.message || "Percia couldn't use that video.");
+    setSending(null);
+    save({
+      upload: {
+        url: "",
+        createdAt: new Date().toISOString(),
+        id: done.data.id,
+        name: done.data.name || file.name,
+      },
+      seen: [],
+    });
+  };
+
   const startUpload = async () => {
     setBusy(true);
     setError("");
@@ -590,17 +730,32 @@ export function LiveCamera({
         ...body,
       },
     });
-    if (!r.ok) return setError(r.message || "Percia couldn't start watching.");
-    if (r.data.clarify) return setClarify(r.data.clarify);
+    if (!r.ok) {
+      // Back to the goal form: staying on the question would look like nothing happened.
+      setClarify(null);
+      setAnswer("");
+      // Percia no longer has the file this tab remembers: start again from the upload.
+      if (session.upload && r.status === 400 && r.code === "invalid_request") {
+        save(null);
+        return setError(VIDEO_GONE_TEXT);
+      }
+      return setError(
+        NOT_WATCHABLE.includes(r.code)
+          ? NOT_WATCHABLE_TEXT
+          : r.message || "Percia couldn't start watching.",
+      );
+    }
+    if (r.data.clarify) return setClarify({ ...r.data.clarify, round: 1 });
     setClarify(null);
     setAnswer("");
-    save({ ...session, watchId: r.data.id, goal: goal.trim(), seen: [] });
+    save({ ...session, watchId: r.data.id, goal: (body.goal ?? goal).trim(), seen: [] });
   };
 
-  const startWatch = async () => {
+  const startWatch = async (text = goal) => {
+    setGoal(text);
     setBusy(true);
     setError("");
-    await createWatch({ goal });
+    await createWatch({ goal: text });
     setBusy(false);
   };
 
@@ -613,8 +768,15 @@ export function LiveCamera({
       { method: "POST", body: { text } },
     );
     setAnswer("");
-    if (!r.ok) setError(r.message || "Percia couldn't read that answer.");
-    else if (r.data.clarify) setClarify(r.data.clarify);
+    if (!r.ok) {
+      if (NOT_WATCHABLE.includes(r.code)) setClarify(null);
+      setError(
+        NOT_WATCHABLE.includes(r.code)
+          ? NOT_WATCHABLE_TEXT
+          : r.message || "Percia couldn't read that answer.",
+      );
+    } else if (r.data.clarify)
+      setClarify({ ...r.data.clarify, round: (clarify.round ?? 1) + 1 });
     else await createWatch({ draftId: r.data.draftId ?? clarify.draftId });
     setBusy(false);
   };
@@ -712,14 +874,47 @@ export function LiveCamera({
             Use another device
           </button>
           <button
-            onClick={startUpload}
-            disabled={busy}
+            onClick={() => videoInput.current?.click()}
+            disabled={busy || Boolean(sending)}
             className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 disabled:opacity-40"
           >
             <Upload size={15} />
             Upload a video
           </button>
+          <input
+            ref={videoInput}
+            type="file"
+            accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mp4,.mov,.webm,.mkv"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void uploadVideo(file);
+            }}
+          />
         </div>
+        {sending && (
+          <div className="w-full max-w-sm space-y-1.5">
+            <div
+              role="progressbar"
+              aria-label="Uploading the video"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round((sending.sent / sending.total) * 100)}
+              className="h-2 overflow-hidden rounded-full bg-zinc-200"
+            >
+              <div
+                className="h-full rounded-full bg-zinc-900 transition-[width]"
+                style={{ width: `${(sending.sent / sending.total) * 100}%` }}
+              />
+            </div>
+            <p className="truncate text-xs text-zinc-500">
+              {sending.sent < sending.total
+                ? `Uploading ${sending.name}: ${Math.round((sending.sent / sending.total) * 100)}%. Keep this tab open.`
+                : `Checking ${sending.name}…`}
+            </p>
+          </div>
+        )}
         {alert}
       </section>
     );
@@ -735,26 +930,41 @@ export function LiveCamera({
       {upload ? (
         <div className="flex flex-col items-center gap-2 rounded-lg border border-zinc-200 bg-white p-4 text-center">
           {upload.id ? (
-            <p className="text-sm">
-              <span className="text-zinc-500">Video: </span>
-              <span className="font-medium">{upload.name}</span>
-            </p>
+            <>
+              <p className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-700">
+                <CircleCheck size={16} />
+                Video uploaded
+              </p>
+              <p className="max-w-full truncate text-xs text-zinc-500">{upload.name}</p>
+              {!session.watchId && (
+                <p className="text-xs text-zinc-600">
+                  Nothing is checked yet: tell Percia what to look for below.
+                </p>
+              )}
+            </>
           ) : (
             <>
+              {/* Percia's own uploader, shown here: the file goes from this
+                  browser straight to Percia, which this app's server could
+                  not relay (hosting caps a request at 6 MB). */}
+              <iframe
+                src={upload.url}
+                title="Upload a video"
+                className="h-[26rem] w-full rounded-md border border-zinc-200"
+              />
+              <p className="max-w-sm text-xs text-zinc-500">
+                {uploading
+                  ? "Uploading… stay on this tab until it finishes."
+                  : "Choose a video above (mp4, mov, webm or mkv, up to 500 MB). It continues here by itself once the upload is done."}
+              </p>
               <a
                 href={upload.url}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700"
+                className="text-xs text-zinc-500 underline"
               >
-                <Upload size={15} />
-                Choose the video
+                Uploader not showing? Open it in a new tab
               </a>
-              <p className="max-w-sm text-xs text-zinc-500">
-                {uploading
-                  ? "Uploading… keep the Percia page open until it finishes."
-                  : "Opens Percia's upload page (mp4, mov, webm or mkv). Come back here when it's done; the link works for 30 minutes."}
-              </p>
             </>
           )}
         </div>
@@ -819,6 +1029,8 @@ export function LiveCamera({
         </>
       )}
 
+      {alert}
+
       {paired && !session.watchId && !clarify && (
         <form
           onSubmit={(e) => {
@@ -828,8 +1040,23 @@ export function LiveCamera({
           className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3"
         >
           <label htmlFor="percia-goal" className="text-sm font-medium">
-            What should Percia look for?
+            {upload
+              ? "What should Percia look for in this video?"
+              : "What should Percia look for?"}
           </label>
+          <div className="flex flex-wrap gap-2">
+            {GOAL_IDEAS.map((idea) => (
+              <button
+                key={idea}
+                type="button"
+                disabled={busy}
+                onClick={() => startWatch(idea)}
+                className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-left text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+              >
+                {idea}
+              </button>
+            ))}
+          </div>
           <input
             id="percia-goal"
             value={goal}
@@ -839,15 +1066,16 @@ export function LiveCamera({
             className={field}
           />
           <p className="text-xs text-zinc-500">
-            One thing the camera can see, in plain words. The first result
-            usually takes under a minute.
+            {upload
+              ? "Pick one above or type your own: one thing that can be seen, in plain words. Percia plays the video once and reports each time it sees it. It can't summarise or explain the video."
+              : "Pick one above or type your own: one thing the camera can see, in plain words. The first result usually takes under a minute."}
           </p>
           <button
             type="submit"
             disabled={busy || goal.trim().length < 5}
             className="rounded-md bg-zinc-900 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
           >
-            {busy ? "Starting…" : "Start watching"}
+            {busy ? "Starting…" : upload ? "Check the video" : "Start watching"}
           </button>
         </form>
       )}
@@ -860,6 +1088,11 @@ export function LiveCamera({
           }}
           className="space-y-2 rounded-lg border border-zinc-200 bg-white p-3"
         >
+          <p className="text-xs text-zinc-500">
+            {(clarify.round ?? 1) > 1
+              ? "Percia still needs something more specific: name one thing that can be seen."
+              : "Percia needs a bit more detail before it starts."}
+          </p>
           <p className="text-sm font-medium">{clarify.question}</p>
           <div className="flex flex-wrap gap-2">
             {clarify.options.map((o, i) => (
@@ -891,6 +1124,33 @@ export function LiveCamera({
               Answer
             </button>
           </div>
+          <div className="space-y-1.5 border-t border-zinc-100 pt-2">
+            <p className="text-xs text-zinc-500">Or look for one of these instead:</p>
+            <div className="flex flex-wrap gap-2">
+              {GOAL_IDEAS.map((idea) => (
+                <button
+                  key={idea}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => startWatch(idea)}
+                  className="rounded-full border border-zinc-200 bg-white px-3 py-1 text-left text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+                >
+                  {idea}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setClarify(null);
+                setAnswer("");
+              }}
+              className="text-xs text-zinc-500 underline disabled:opacity-40"
+            >
+              Start over with a different description
+            </button>
+          </div>
         </form>
       )}
 
@@ -907,14 +1167,20 @@ export function LiveCamera({
               className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-1 text-xs text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
             >
               <Square size={11} />
-              Stop watching
+              {upload ? "Stop and remove video" : "Stop watching"}
             </button>
           </div>
           <p className="text-xs text-zinc-500">
             {watch
-              ? watch.status === "paused"
+              ? watch.fileDone
+                ? `${PAUSED.file_done}${watch.events.length ? "" : " It didn't see what you asked for."}`
+                : watch.status === "paused"
                 ? (PAUSED[watch.pausedReason ?? ""] ?? "Paused.")
-                : (watch.judging.text ?? "Watching.")
+                : (watch.judging.text ??
+                  // Silence is easy to mistake for "stuck": say it is working.
+                  `Percia is watching${upload ? " the video" : ""}${
+                    watch.judging.frames ? ` (${watch.judging.frames} frames checked)` : ""
+                  }. ${watch.events.length ? "" : "Nothing spotted yet."}`)
               : "Starting…"}
           </p>
           {watch && watch.events.length > 0 && (
@@ -954,8 +1220,6 @@ export function LiveCamera({
           )}
         </div>
       )}
-
-      {alert}
 
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs text-zinc-400">

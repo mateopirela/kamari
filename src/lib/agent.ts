@@ -18,6 +18,8 @@ export interface AgentReply {
   text: string;
   /** IDs of the knowledge-base documents the answer drew on. */
   sources: string[];
+  /** The logged model call behind this reply; absent for a fallback lookup. */
+  turnId?: string;
 }
 
 const STOPWORDS = new Set(
@@ -94,9 +96,15 @@ export async function askAgent(req: AgentRequest): Promise<AgentReply> {
     const body = (await res.json().catch(() => ({}))) as {
       text?: string;
       sources?: string[];
+      turnId?: string | null;
       error?: { code?: string; message?: string };
     };
-    if (res.ok && body.text) return { text: body.text, sources: body.sources ?? [] };
+    if (res.ok && body.text)
+      return {
+        text: body.text,
+        sources: body.sources ?? [],
+        ...(body.turnId ? { turnId: body.turnId } : {}),
+      };
     if (body.error?.code === "refused") return { text: body.error.message ?? "", sources: [] };
     return lookup(
       req,

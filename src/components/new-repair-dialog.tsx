@@ -2,12 +2,8 @@
 
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
-import {
-  CATEGORIES,
-  PRIORITIES,
-  type Priority,
-  type Technician,
-} from "@/lib/data";
+import { PRIORITIES, type Priority, type Technician } from "@/lib/data";
+import { MACHINES } from "@/lib/machines";
 import type { NewRepair } from "@/lib/store";
 import { ImageDropzone, field } from "./ui";
 
@@ -24,8 +20,9 @@ export function NewRepairDialog({
   onCreate: (repair: NewRepair) => void;
 }) {
   const [form, setForm] = useState<NewRepair>(() => ({
+    // Both are set together by choosing a machine.
     device: "",
-    category: CATEGORIES[0],
+    category: "",
     customer: "",
     issue: "",
     priority: "medium",
@@ -70,17 +67,32 @@ export function NewRepairDialog({
 
         <div className="grid grid-cols-2 gap-3 overflow-y-auto px-5 py-4">
           <label className={`${label} col-span-2`}>
-            Equipment
-            <input
+            Machine
+            <select
               required
               autoFocus
-              placeholder="e.g. Rational iCombi Pro 10-1/1"
               className={`${field} mt-1`}
               value={form.device}
-              onChange={(e) => set("device", e.target.value)}
-            />
+              onChange={(e) => {
+                const machine = MACHINES.find((m) => m.name === e.target.value);
+                setForm((f) => ({
+                  ...f,
+                  device: machine?.name ?? "",
+                  category: machine?.category ?? f.category,
+                }));
+              }}
+            >
+              <option value="" disabled>
+                Choose a machine…
+              </option>
+              {MACHINES.map((m) => (
+                <option key={m.manual} value={m.name}>
+                  {m.name} ({m.category})
+                </option>
+              ))}
+            </select>
           </label>
-          <label className={label}>
+          <label className={`${label} col-span-2`}>
             Customer
             <input
               required
@@ -89,18 +101,6 @@ export function NewRepairDialog({
               value={form.customer}
               onChange={(e) => set("customer", e.target.value)}
             />
-          </label>
-          <label className={label}>
-            Category
-            <select
-              className={`${field} mt-1`}
-              value={form.category}
-              onChange={(e) => set("category", e.target.value)}
-            >
-              {CATEGORIES.map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </select>
           </label>
           <label className={`${label} col-span-2`}>
             Reported issue

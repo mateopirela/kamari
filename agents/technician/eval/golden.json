@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "description": "14 substantive user turns, frozen before implementation. References remain unchanged, including known printed-page disagreements. Runtime sees equipment, reported issue, prior user observations and current question only.",
+  "cases": [
+    {"conversation": "frymaster-2424e-high-limit-trip", "turn": 1},
+    {"conversation": "frymaster-2424e-high-limit-trip", "turn": 3},
+    {"conversation": "frymaster-2424e-high-limit-trip", "turn": 7},
+    {"conversation": "hoshizaki-cf1b-fs-evaporator-frozen", "turn": 1},
+    {"conversation": "hoshizaki-cf1b-fs-evaporator-frozen", "turn": 3},
+    {"conversation": "hoshizaki-cf1b-fs-evaporator-frozen", "turn": 5},
+    {"conversation": "ice-o-matic-ice0500-no-harvest", "turn": 1},
+    {"conversation": "ice-o-matic-ice0500-no-harvest", "turn": 3},
+    {"conversation": "ice-o-matic-ice0500-no-harvest", "turn": 5},
+    {"conversation": "merrychef-ec402s-magnetron-overheat", "turn": 1},
+    {"conversation": "merrychef-ec402s-magnetron-overheat", "turn": 3},
+    {"conversation": "merrychef-ec402s-magnetron-overheat", "turn": 5},
+    {"conversation": "turbochef-g5-f2-low-temp", "turn": 1},
+    {"conversation": "turbochef-g5-f2-low-temp", "turn": 3}
+  ]
+}
