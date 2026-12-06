@@ -1,0 +1,110 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ingest
+      POSTGRES_PASSWORD: ingest
+      POSTGRES_DB: ingest
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ingest -d ingest"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker-parse:
+    build:
+      context: .
+      target: runtime
+    command: celery -A manual_ingest.celery_app worker -Q scan,parse,index -c 4 -n parse@%h
+    environment: &worker_env
+      INGEST_INBOX_DIR: /inbox
+      INGEST_WORK_DIR: /work
+      INGEST_DATABASE_URL: postgresql://ingest:ingest@postgres:5432/ingest
+      INGEST_BROKER_URL: redis://redis:6379/0
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      INGEST_EMBED_MODEL: ${INGEST_EMBED_MODEL:-text-embedding-3-large}
+      INGEST_EMBED_DIM: ${INGEST_EMBED_DIM:-3072}
+      INGEST_METADATA_MODEL: ${INGEST_METADATA_MODEL:-gpt-5-mini}
+      INGEST_EMBED_RATE_LIMIT: ${INGEST_EMBED_RATE_LIMIT:-120/m}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - ../../manuals:/inbox:ro
+      - workdata:/work
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-ocr:
+    build:
+      context: .
+      target: ocr
+    command: celery -A manual_ingest.celery_app worker -Q ocr -c 1 -n ocr@%h
+    environment: *worker_env
+    volumes:
+      - ../../manuals:/inbox:ro
+      - workdata:/work
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-embed:
+    build:
+      context: .
+      target: runtime
+    command: celery -A manual_ingest.celery_app worker -Q embed -c 4 -n embed@%h
+    environment: *worker_env
+    volumes:
+      - ../../manuals:/inbox:ro
+      - workdata:/work
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  beat:
+    build:
+      context: .
+      target: runtime
+    command: celery -A manual_ingest.celery_app beat -l info
+    environment: *worker_env
+    volumes:
+      - ../../manuals:/inbox:ro
+      - workdata:/work
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  flower:
+    image: mher/flower:2.0
+    command: celery --broker=redis://redis:6379/0 flower --port=5555
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  workdata:
