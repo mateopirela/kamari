@@ -1,5 +1,47 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## System architecture
+
+Troubleshooting flow from a repair query through manual caching, knowledge ingestion, and the TechnicianAgent answer path.
+
+```mermaid
+flowchart LR
+  Query["query<br/>model_number: ABC100<br/>question: how to troubleshoot …"]
+  Cached{"is manual<br/>cached?"}
+
+  Query --> Cached
+
+  Cached -->|no| ManualLookupAgent
+  ManualLookupAgent --> StoreDocs["store documents"]
+  StoreDocs --> IngestWorker["knowledgeIngestionWorker"]
+  IngestWorker --> KnowledgeStore[("knowledge store<br/>vectorDB")]
+
+  Cached -->|yes| TechnicianAgent
+
+  subgraph TechnicianAgent["TechnicianAgent"]
+    direction TB
+    KnowledgeLookup["knowledgeLookup"]
+    AnswerComposition["answerComposition<br/>• puts together steps<br/>• stores memory traces"]
+    KnowledgeLookup --> AnswerComposition
+  end
+
+  KnowledgeLookup --> KnowledgeStore
+  KnowledgeStore --> AnswerComposition
+
+  AnswerComposition --> Response["steps:<br/>1. …<br/>2. …<br/>3. …<br/><br/>referenced docs: url, page"]
+```
+
+### Components
+
+| Component | Role |
+| --- | --- |
+| **ManualLookupAgent** (`agents/manual_finder`) | Finds and fetches the equipment manual when it is not already cached. |
+| **store documents / knowledgeIngestionWorker** | Persists manual files and indexes them into the knowledge store. |
+| **knowledge store (vectorDB)** | Shared retrieval corpus used by lookup and composition. |
+| **TechnicianAgent** (`agents/technician`) | Grounded troubleshooting: `knowledgeLookup` retrieves evidence; `answerComposition` builds cited steps and optional memory traces. |
+
+On the web path, `POST /api/agent` prefers TechnicianAgent when the repair device matches a catalogued model; Bedrock remains the fallback for unmatched equipment, photo-only turns, or hard agent failures. See `agents/technician/README.md` for the detailed internal workflow.
+
 ## Getting Started
 
 First, run the development server:
