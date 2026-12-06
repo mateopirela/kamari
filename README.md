@@ -66,7 +66,7 @@ flowchart TB
 - **import / upload** — `scripts/import-manuals.mjs` (batch or `--from-finder`) and `POST /api/docs` store the PDF (S3), insert `docs` + `doc_pages`, then run the hybrid index writer when enabled.
 - **indexDocument** (`src/lib/manual-index.ts`) — chunks pages, embeds with Voyage, stages `doc_indexes` / `doc_sections` / `doc_chunks`, publishes via `publish_doc_index`. Backfill reindexes existing docs.
 - **Knowledge store** — Postgres corpus: page text always; hybrid adds pgvector chunks + FTS. Retrieval is RLS-scoped to the signed-in caller (`search_doc_chunks` / legacy `search_doc_pages`).
-- **retrieveManuals** (`src/lib/manual-retrieval.ts`) — shared once per turn for both answer paths when `HYBRID_RETRIEVAL_ENABLED=1`.
+- **retrieveManuals** (`src/lib/manual-retrieval.ts`) — shared once per turn for both answer paths. See **retrieveManuals flow** under Manual retrieval below.
 - **TechnicianAgent** (`agents/technician`) — `knowledgeLookup` then `answerComposition` with citation/quote checks. Web path passes `--supplied-evidence` + `--no-memory` so the app owns persistence; local CLI can use BM25 over catalogued PDFs and optional SQLite repair memory.
 - **Bedrock fallback** — unmatched equipment, photo-only turns, Technician disabled/unreachable, or hard agent failures.
 
@@ -98,6 +98,106 @@ The server supports **PostgreSQL FTS + pgvector cosine similarity**, exact
 error/part-code matching, reciprocal-rank fusion, and Voyage reranking. The
 lexical component is PostgreSQL full-text search, **not BM25**. The standalone
 Python technician CLI still supports its existing local BM25 corpus.
+
+### retrieveManuals flow
+
+Every `POST /api/agent` turn retrieves once **before** choosing TechnicianAgent
+or Bedrock. Retrieval always runs as the signed-in caller (`callerDb`), so RLS
+on `docs` / indexes decides what can appear. There is no client-controlled
+search strategy; evals may pass `strategy: "lexical"` in-process only.
+
+```mermaid
+flowchart TD
+  POST["POST /api/agent"] --> Load["Load repair · docs · notes · chat<br/>as signed-in caller"]
+  Load --> Equip["resolveEquipment<br/>technician catalog.json"]
+  Equip --> BuildQ["Build query ≤2000 chars<br/>question + device + issue<br/>+ last observations"]
+  BuildQ --> RM["retrieveManuals(db, input)"]
+
+  RM --> Hybrid{"HYBRID_RETRIEVAL_ENABLED?"}
+  Hybrid -->|no| Legacy["search_doc_pages FTS<br/>mode: legacy"]
+  Hybrid -->|yes| Embed{"Voyage configured<br/>and not lexical-only?"}
+  Embed -->|yes| Vec["embedTexts query<br/>voyage-4-large"]
+  Embed -->|no / fail| NoVec["query_embedding = null"]
+  Vec --> RPC["rpc search_doc_chunks"]
+  NoVec --> RPC
+
+  RPC --> Scope["Active index + model/brand filter<br/>chunk version + 1024-d"]
+  Scope --> Rank["Top 60 each: lexical FTS<br/>vector cosine · exact codes"]
+  Rank --> Fuse["RRF fuse → max 15 hits<br/>codes weight 2×"]
+  Fuse --> Rerank{"Voyage rerank?"}
+  Rerank -->|yes| Top5["rerank-2.5 → top 5 children<br/>mode: hybrid"]
+  Rerank -->|no / fail| Keep["Keep fused order · top 5<br/>mode: fused or lexical"]
+  Top5 --> Expand["expand parents<br/>≤12 pages · ≤48k chars<br/>all-or-nothing sections"]
+  Keep --> Expand
+  Expand --> Out["excerpts + evidence bundle"]
+
+  Fuse --> NoHits{"No fused hits?"}
+  NoHits -->|equipment known| Abstain["Empty evidence<br/>no legacy widen"]
+  NoHits -->|no equipment| Legacy
+  Abstain --> Out
+  Legacy --> Out
+
+  Out --> Links["Optional signed S3 URLs<br/>#page=N on evidence"]
+  Links --> TechPath{"Technician eligible?"}
+  TechPath -->|yes + hybrid| Supplied["--supplied-evidence<br/>status ready/missing/failed"]
+  TechPath -->|no / hard fail| Bedrock["Bedrock + excerpts<br/>title search only if no known model"]
+  Supplied --> Reply["Answer + sources"]
+  Bedrock --> Reply
+```
+
+**Inputs** (`src/lib/manual-retrieval.ts` + `src/app/api/agent/route.ts`):
+
+| Field | Source |
+| --- | --- |
+| `query` | `question`, repair `device` / `issue`, and up to two recent user/note observations, joined and capped at 2,000 characters |
+| `category` | Repair category (boosts matching docs inside SQL FTS) |
+| `equipment` | Catalog match when hybrid is on; `null` when hybrid is off so chunk search is not model-gated |
+| `docs` | Caller-visible knowledge rows; parent expansion drops any hit whose `doc_id` is not in this list |
+
+**SQL ranking** (`search_doc_chunks` in the hybrid migration):
+
+1. Scope to the **active** index whose embedding model, chunking version, and
+   dimensions match the app pins; optionally require normalized brand/model.
+2. Rank up to 60 candidates each from lexical FTS (category boost 1.5×),
+   pgvector cosine (when an embedding is present), and exact code overlap.
+3. Reciprocal-rank fusion (code list weight 2.0) and return at most 15 fused
+   children with parent section `pages` JSON.
+
+**App post-processing:**
+
+1. Optionally Voyage-rerank fused children; take five. Embedding failure keeps
+   lexical chunk ranking (`mode: "lexical"`); rerank failure keeps fusion order
+   (`mode: "fused"` when a vector was used, else lexical).
+2. `expand` walks chosen hits into full parent sections: dedupe by section and
+   page, re-check brand/model against `equipment`, keep whole multi-page
+   procedures (never clip mid-procedure to fill budget), stop at 12 physical
+   pages or 48,000 characters.
+3. Build `excerpts` (doc id → page/text for Bedrock) and `evidence` (typed
+   bundle for Technician when `manual_key` / brand / `doc_kind` are present).
+   Placeholder `document_url` is `/knowledge` until the route attaches a signed
+   PDF link with `#page=`.
+
+**Modes** returned on the `Retrieval` object:
+
+| Mode | Meaning |
+| --- | --- |
+| `hybrid` | Embedding + fusion + successful rerank |
+| `fused` | Embedding + fusion; rerank skipped or failed |
+| `lexical` | Hybrid flag on, but no usable query vector (or lexical-only strategy) |
+| `legacy` | Hybrid off or general (no known equipment) fallback via `search_doc_pages` |
+| `unavailable` | Search failed, or known equipment with no safe evidence |
+
+**Safety invariants:** a resolved equipment model never falls back to legacy
+page FTS or unverified/similar manuals—missing verified evidence yields empty
+`evidence` / `excerpts` so Technician can abstain (`knowledge.status`
+`missing` or `failed`). Bedrock title-search fallback is also suppressed when
+hybrid is on and equipment is known. Diagnostics log mode and counts only,
+never document bodies or API keys.
+
+**Consumers:** Technician receives the bounded evidence list as supplied
+knowledge and does not widen it. Bedrock receives the same `excerpts` map.
+Eval (`npm run eval:retrieval`) and unit tests (`npm run test:retrieval`)
+exercise this path without going through HTTP strategy knobs.
 
 ### Configuration and rollout
 
