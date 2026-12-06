@@ -24,6 +24,7 @@ app.conf.update(
     task_routes={
         "scan_inbox": {"queue": "scan"},
         "reap_stale": {"queue": "scan"},
+        "ingest_document": {"queue": "scan"},
         "parse_pdf": {"queue": "parse"},
         "chunk_document": {"queue": "parse"},
         "ocr_pages": {"queue": "ocr"},

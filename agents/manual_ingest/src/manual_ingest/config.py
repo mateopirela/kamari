@@ -7,8 +7,23 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]  # agents/manual_ingest
-REPO_ROOT = PACKAGE_ROOT.parents[1]
+def _package_root() -> Path:
+    """agents/manual_ingest in a checkout; /app (or similar) when installed in Docker."""
+    here = Path(__file__).resolve()
+    # Source tree: .../agents/manual_ingest/src/manual_ingest/config.py
+    src_layout = here.parents[2]
+    if (src_layout / "pyproject.toml").is_file() or (src_layout / "migrations").is_dir():
+        return src_layout
+    # Installed wheel: site-packages/manual_ingest/config.py — fall back to CWD/app root.
+    for candidate in (Path.cwd(), *here.parents):
+        if (candidate / "pyproject.toml").is_file() or (candidate / "migrations").is_dir():
+            return candidate
+    return Path.cwd()
+
+
+PACKAGE_ROOT = _package_root()
+# Repo root is two levels above agents/manual_ingest; in Docker there is no monorepo root.
+REPO_ROOT = PACKAGE_ROOT.parents[1] if len(PACKAGE_ROOT.parts) > 2 else PACKAGE_ROOT
 
 
 @dataclass(frozen=True)

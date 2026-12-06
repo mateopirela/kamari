@@ -9,7 +9,8 @@ from lingua import Language, LanguageDetectorBuilder
 
 from manual_ingest.records import CleanPage, Page, TextLine
 
-ZONE = 0.08
+# 10%: Merrychef headers sit ~8.6% from the bottom edge of real PDFs.
+ZONE = 0.10
 RUNNING_SHARE = 0.5
 MIN_LANG_CHARS = 50
 MIN_RUNNING_PAGES = 3
