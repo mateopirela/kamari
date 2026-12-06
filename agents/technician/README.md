@@ -49,17 +49,73 @@ An empty/non-answer never counts as a successful answer.
 
 ## Workflow and design patterns
 
-```text
-request + reported observations
-    -> model applicability / index readiness
-    -> PDF-derived page-outline routing + lexical retrieval
-    -> structured composition with source line selections
-    -> code extracts exact supporting quotations
-    -> deterministic citation / quote / branch validation
-    -> separate evidence-grounding review
-    -> at most one repair and revalidation
-    -> cited answer + optional repair-memory commit
+```mermaid
+flowchart TD
+    Request["Model + question + reported observations"]
+    Context["Optional memory reservation<br/>Load repair observations"]
+    Replay{"Completed request replay?"}
+    Cached["Return saved response<br/>No model calls"]
+    State["Clarification, knowledge pending,<br/>or insufficient evidence"]
+
+    Request --> Context --> Replay
+    Replay -->|Yes| Cached
+    Replay -->|No or memory disabled| Ready
+    Context -->|Transcription noise| State
+
+    subgraph Knowledge["knowledgeLookup"]
+        Ready{"Applicable manual indexed?"}
+        Route["Rewrite search query<br/>Select pages from PDF outline"]
+        Retrieve["Model-filtered BM25 retrieval<br/>Include context and safety pages"]
+        Evidence{"Applicable evidence<br/>within budget?"}
+        Ready -->|Yes| Route --> Retrieve --> Evidence
+    end
+
+    PDFs[("Local PDFs + verified catalog<br/>Versioned extracted-page cache")]
+    PDFs -.-> Ready
+    PDFs -.-> Route
+    PDFs -.-> Retrieve
+    Ready -->|Missing, ambiguous, or indexing| State
+    Evidence -->|Empty| State
+    Evidence -->|Yes| Compose
+
+    subgraph Composition["answerComposition"]
+        Compose["Compose structured steps<br/>Select source IDs and line spans"]
+        Quotes["Extract verbatim quotes in code"]
+        Validate{"Citation, quote, and<br/>branch checks pass?"}
+        Review{"Separate grounding<br/>review passes?"}
+        Retry{"Correction already used?"}
+        Repair["Apply validation feedback<br/>One correction maximum"]
+        Compose --> Quotes --> Validate
+        Validate -->|Yes| Review
+        Validate -->|No| Retry
+        Review -->|No| Retry
+        Retry -->|No| Repair --> Compose
+    end
+
+    Build["Build response<br/>Return only actually cited sources"]
+    Save["Optional repair-memory commit<br/>Observations and answer audit kept separate"]
+    Return["Return response + trace and usage"]
+    Unavailable["Temporarily unavailable<br/>Release any memory reservation"]
+
+    Review -->|Yes| Build --> Save
+    Retry -->|Yes| State
+    State --> Save
+    Save -->|Saved or memory disabled| Return
+    Save -->|Write failed| Unsaved["Mark memory_status as failed<br/>Include not-saved warning"]
+    Unsaved --> Return
+    Retrieve -.->|Lookup failure| Unavailable
+    Compose -.->|Provider failure or timeout| Unavailable
+    Review -.->|Provider failure or timeout| Unavailable
+    Context -.->|Request conflict or memory failure| Unavailable
+    Evidence -->|Invalid applicability or budget exceeded| Unavailable
+    Unavailable --> Return
 ```
+
+The diagram shows the implemented local PDF adapter, not the proposed ingestion
+service. Readiness is checked before model calls; exceptions and exhausted deadlines
+return an unavailable state rather than an invented procedure. Grounding review is
+an LLM check, not a guarantee of semantic correctness. Memory is optional and disabled
+on the web path, where the app owns persistence.
 
 This applies Knowledge Retrieval/RAG, Prompt Chaining, Routing, Tool Use,
 Reflection, Memory Management, Guardrails/Human-in-the-Loop, Resource-Aware
